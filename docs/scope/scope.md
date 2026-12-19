@@ -1,6 +1,6 @@
 # Scope: Classified Document Access Control System
 
-A web application that controls who can read, edit, and share classified documents. Each document carries a classification level (Unclassified, Restricted, Confidential, Secret, Top Secret) and each user carries a clearance and a role. The system enforces Bell LaPadula rules combined with role based access control, deny by default, and records every access attempt in a tamper evident audit log. This pass is backend first: the policy engine, data model, encryption, and audit trail proven through the API, with the web UI deferred to a later scope.
+A document vault that controls who can read, upload, and share classified documents. Each document carries a classification level (Unclassified, Restricted, Confidential, Secret, Top Secret) and each user carries a clearance and a role. The system enforces Bell LaPadula rules combined with role based access control, deny by default, keeps encrypted bytes inside Postgres, and records every access attempt in a tamper evident audit log. Users browse only what their clearance and shares permit; nothing above a user's clearance is ever revealed to exist. This pass is backend first: the policy engine, data model, encryption, and audit trail proven through the API, with the web UI deferred to a later scope.
 
 **Build approach:** Tracer Bullet (prove the whole pipe works before building any part of it fully; each feature is one thin real slice end to end).
 **Workflow:** GA (`/check verify`, `/test`, a fresh model `/check review`, then `/document` after `/develop`; most features need a spec). The project default level of rigor. `/architect` is the recommended first stop for a feature with a real decision, but skippable when you already know the build. Any feature can carry its own tag to do more or less.
@@ -25,6 +25,10 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 12  | Runnable demo packaging · Alpha    | Slice 9    | done        |
 | 13  | Maintenance & retention            | Hardening  | done        |
 | 14  | Audit log export                   | Hardening  | done        |
+| 15  | Vault storage in database          | Vault pivot | planned    |
+| 16  | Vault browse & discovery           | Vault pivot | planned    |
+| 17  | Step up auth for sensitive reads   | Vault pivot | planned    |
+| 18  | Document folders                   | Vault pivot | in-progress |
 
 ## Foundations
 
@@ -272,6 +276,47 @@ Let auditors pull a filtered slice of the audit log as a file (CSV or JSON) for 
 - [x] Document it: `/document audit log export`
       Spec [0013](../specs/0013-audit-log-export.md) · code in `app/api/audit.py`, `app/services/audit.py`
 
+## Vault pivot
+
+Scope adjustment agreed after the Alpha pass: the product is now framed as a document vault. All non admin, non auditor users upload documents (already true via the `user` role gate), users see only documents their clearance and shares permit (already the listing, search, and version behavior; this phase adds the vault wide browse surface), encrypted bytes move into Postgres, and Secret and Top Secret downloads require a fresh TOTP code.
+
+### 15. Vault storage in database · needs a decision
+
+Move encrypted document bytes out of the filesystem and into Postgres so documents live entirely in the database. Today `blob_store` writes AES-GCM files under `UPLOAD_DIR` keyed by content hash; the change adds a ciphertext column on `document_versions` (keeping `content_sha256` for integrity), migrates existing blobs, and rewrites the orphan collection stage in maintenance to work on DB rows. Dedup by content hash should be preserved or explicitly dropped as a spec decision.
+**Done when:** upload, edit, version restore, and download round trip bytes through the database with no filesystem dependency, integrity hash verification still runs on every read, existing blobs are migrated, and retention cleanup collects unreferenced ciphertext rows.
+
+- [ ] Design it (spec): `/architect vault storage in database`
+
+### 16. Vault browse & discovery · needs a decision
+
+Let a user see every document their clearance and shares permit, not only their own uploads. Today `GET /v1/documents` lists only owned documents and shared documents surface through `/v1/shares/mine`; the vault needs a single browse surface (list plus the existing clearance filtered search) that unions owned, cleared, and shared documents without ever revealing a document above the caller's clearance.
+**Done when:** a user can list all documents visible to them across owners, results are filtered by clearance and active shares, documents above clearance never appear, and every browse and denied access attempt is audited.
+
+- [ ] Design it (spec): `/architect vault browse & discovery`
+
+### 17. Step up auth for sensitive reads · needs a decision
+
+Require a fresh TOTP code before downloading Secret or Top Secret documents, reusing the existing MFA challenge plumbing from spec 0004. Meta reads, listings, and lower classifications stay single factor; every step up prompt, success, failure, and bypass attempt is audited, and failed codes count toward the shared lockout policy.
+**Done when:** downloading a Secret or Top Secret document without a valid fresh code returns a challenge instead of bytes, a correct code completes the download within its validity window, replayed or expired codes are rejected, and the full attempt trail lands in the audit log.
+
+- [ ] Design it (spec): `/architect step up auth for sensitive reads`
+
+### 18. Document folders · in-progress
+
+Give each user personal flat folders for organizing their documents. Every folder carries its own classification level that gates browsing its contents (owner always sees the folder shell, contents require clearance for everyone including the owner), while document access everywhere else stays governed by the existing clearance, ownership, and share rules. Folders are unique per owner case insensitively, non empty folders cannot be deleted, filing requires folder ownership plus clearance covering the folder level, and every folder and filing action is audited. Spawned from the frontend prototype work; spec 0014 records the full design.
+**Done when:** a user can create, rename, relevel, and delete folders, file and unfile documents on upload and via PATCH, browse folder contents under the clearance gate, filter the document list by folder, and every action lands in the audit log.
+
+- [x] Design it (spec): `/architect document folders`
+- [ ] Build it: `/develop document folders`
+  - [ ] Schema and folder CRUD: `folders` table, `documents.folder_id`, create, list, get, rename, relevel, delete with audit (AC-1 to AC-5, AC-11)
+  - [ ] Filing paths: `folder_id` on upload and document PATCH move/unfile plus folder contents listing with clearance gate (AC-6 to AC-8)
+  - [ ] List integration and regression: `folder_id` filter, response fields, share scrub, full test suite on in memory SQLite (AC-9, AC-10, AC-12)
+- [ ] Verify it: `/check verify document folders`
+- [ ] Test it: `/test document folders`
+- [ ] Review it (fresh model): `/check review document folders`
+- [ ] Document it: `/document document folders`
+      Spec [0014](../specs/0014-document-folders.md)
+
 ## Deferred
 
 Out of scope for the current build pass, kept so the plan stays honest.
@@ -292,6 +337,14 @@ Out of scope for the current build pass, kept so the plan stays honest.
 - **Production deployment hardening**: KMS or HSM key management, object storage, and a shared rate limit store for multi worker deploys · from spec 0001 · needs a decision
 - **Step up re authentication for admin actions**: a fresh password or TOTP prompt before destructive admin operations · from spec 0005 · needs a decision
 - **Forced password change flag**: a permanent "must change password" account state for operations · from spec 0005 · needs a decision
+- **Relax the write down rule**: revisit strict no write down if it proves too restrictive in practice; every classification decision is already audited either way · from spec 0003 · **decided: keep strict** — high clearance users route documents through lower clearance uploaders instead
+- **Audit verify at scale**: async verification and indexes on action, actor, and outcome if the log grows large · from spec 0006 · needs a decision
+- **Keyed audit chain**: HMAC or keyed hashing so a database writer cannot recompute the whole chain; unkeyed SHA-256 plus head hash checkpointing only covers tail truncation · from spec 0006 · needs a decision
+- **Version list pagination**: cursor pagination if per document version counts grow large · from spec 0007 · needs a decision
+- **Alerts on version events**: restores of old versions or downloads of non current versions once alert rules cover them · from spec 0007 · needs a decision
+- **OCR for image uploads**: image content stays searchable by title and description only · from spec 0008 · needs a decision
+- **Search snippets**: result previews or relevance ordering if users ask for them · from spec 0008 · needs a decision
+- **Share levels and group sharing**: a real enum or check constraint if share edit levels arrive, group or role based grants as a separate decision, and alerts on owner grants above clearance · from spec 0009 · needs a decision
 
 ## Legend
 
