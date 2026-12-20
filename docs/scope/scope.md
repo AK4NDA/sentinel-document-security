@@ -313,7 +313,7 @@ Give each user personal flat folders for organizing their documents. Every folde
   - [x] List integration and regression: `folder_id` filter, response fields, share scrub, full test suite on in memory SQLite (AC-9, AC-10, AC-12)
 - [x] Verify it: `/check verify document folders`
 - [x] Test it: `/test document folders`
-- [ ] Review it (fresh model): `/check review document folders`
+- [x] Review it (fresh model): `/check review document folders`
 - [ ] Document it: `/document document folders`
       Spec [0014](../specs/0014-document-folders.md)
 
