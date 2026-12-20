@@ -11,6 +11,7 @@ class DocumentMeta(BaseModel):
     title: str
     description: str | None
     owner_id: uuid.UUID
+    folder_id: uuid.UUID | None = None
     classification: ClassificationLevel
     created_at: datetime
     updated_at: datetime
@@ -44,3 +45,7 @@ class VersionListResponse(BaseModel):
 class DocumentUploadForm(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str | None = Field(default=None, max_length=2000)
+
+
+class DocumentMoveRequest(BaseModel):
+    folder_id: uuid.UUID | None

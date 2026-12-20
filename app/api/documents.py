@@ -25,6 +25,7 @@ from app.models import User, UserRole
 from app.schemas.documents import (
     DocumentListResponse,
     DocumentMeta,
+    DocumentMoveRequest,
     SearchResponse,
     VersionListResponse,
 )
@@ -48,6 +49,7 @@ async def upload_document(
     file: UploadFile = File(...),
     title: str = Form(..., min_length=1, max_length=300),
     description: str | None = Form(default=None, max_length=2000),
+    folder_id: uuid.UUID | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(require_role("document.upload", OFFICER)),
 ):
@@ -57,16 +59,29 @@ async def upload_document(
         file=file,
         title=title,
         description=description,
+        folder_id=folder_id,
     )
     return documents_service.to_meta(doc)
 
 
 @router.get("", response_model=DocumentListResponse)
 async def list_documents(
+    folder_id: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(require_role("document.list", OFFICER)),
 ):
-    docs = await documents_service.list_own(db, actor)
+    folder_filter: uuid.UUID | str | None = None
+    if folder_id is not None:
+        if folder_id == "none":
+            folder_filter = "none"
+        else:
+            try:
+                folder_filter = uuid.UUID(folder_id)
+            except ValueError:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid folder_id"
+                ) from None
+    docs = await documents_service.list_own(db, actor, folder_filter)
     return DocumentListResponse(documents=[documents_service.to_meta(d) for d in docs])
 
 
@@ -84,6 +99,17 @@ async def search_documents(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "query has no terms")
     metas, total = await search_service.search(db, actor, q=q, limit=limit, offset=offset)
     return SearchResponse(documents=metas, total=total, limit=limit, offset=offset)
+
+
+@router.patch("/{doc_id}", response_model=DocumentMeta)
+async def move_document(
+    doc_id: uuid.UUID,
+    body: DocumentMoveRequest,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(require_role("document.move", OFFICER)),
+):
+    doc = await documents_service.move(db, actor, doc_id, body.folder_id)
+    return documents_service.to_meta(doc)
 
 
 @router.get("/{doc_id}", response_model=DocumentMeta)

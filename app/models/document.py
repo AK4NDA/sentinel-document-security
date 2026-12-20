@@ -23,6 +23,9 @@ class Document(Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), index=True
     )
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("folders.id", ondelete="RESTRICT"), index=True
+    )
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey(
             "document_versions.id",

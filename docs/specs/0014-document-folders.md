@@ -1,7 +1,7 @@
 # 0014. Document folders
 
 **Date**: 2026-12-19
-**Status**: Proposed
+**Status**: Implemented
 
 ## Summary
 
