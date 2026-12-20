@@ -25,7 +25,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 12  | Runnable demo packaging · Alpha    | Slice 9    | done        |
 | 13  | Maintenance & retention            | Hardening  | done        |
 | 14  | Audit log export                   | Hardening  | done        |
-| 15  | Vault storage in database          | Vault pivot | planned    |
+| 15  | Vault storage in database          | Vault pivot | in-progress |
 | 16  | Vault browse & discovery           | Vault pivot | planned    |
 | 17  | Step up auth for sensitive reads   | Vault pivot | planned    |
 | 18  | Document folders                   | Vault pivot | done        |
@@ -280,12 +280,22 @@ Let auditors pull a filtered slice of the audit log as a file (CSV or JSON) for 
 
 Scope adjustment agreed after the Alpha pass: the product is now framed as a document vault. All non admin, non auditor users upload documents (already true via the `user` role gate), users see only documents their clearance and shares permit (already the listing, search, and version behavior; this phase adds the vault wide browse surface), encrypted bytes move into Postgres, and Secret and Top Secret downloads require a fresh TOTP code.
 
-### 15. Vault storage in database · needs a decision
+### 15. Vault storage in database · in-progress
 
 Move encrypted document bytes out of the filesystem and into Postgres so documents live entirely in the database. Today `blob_store` writes AES-GCM files under `UPLOAD_DIR` keyed by content hash; the change adds a ciphertext column on `document_versions` (keeping `content_sha256` for integrity), migrates existing blobs, and rewrites the orphan collection stage in maintenance to work on DB rows. Dedup by content hash should be preserved or explicitly dropped as a spec decision.
 **Done when:** upload, edit, version restore, and download round trip bytes through the database with no filesystem dependency, integrity hash verification still runs on every read, existing blobs are migrated, and retention cleanup collects unreferenced ciphertext rows.
 
-- [ ] Design it (spec): `/architect vault storage in database`
+- [x] Design it (spec): `/architect vault storage in database`
+- [ ] Build it: `/develop vault storage in database`
+  - [ ] Schema and DB blob store: `document_blobs` migration with FK and index, `blob_path` dropped, `blob_store` seal/ensure/load plus all `documents.py` call sites with savepoint dedup (AC-1 to AC-5)
+  - [ ] Retention rewrite: maintenance blob stage collects zero reference `document_blobs` rows by `created_at` min age (AC-7)
+  - [ ] Migration command: `migrate-blobs --upload-dir PATH [--dry-run]` with verify before insert, per file commits, idempotency, and `maintenance.blob_migrate` audit (AC-6, AC-9)
+  - [ ] Cleanup: `UPLOAD_DIR` removed from settings, env example, and compose; filesystem `blob_store` deleted; suite green on SQLite (AC-8)
+- [ ] Verify it: `/check verify vault storage in database`
+- [ ] Test it: `/test vault storage in database`
+- [ ] Review it (fresh model): `/check review vault storage in database`
+- [ ] Document it: `/document vault storage in database`
+      Spec [0015](../specs/0015-vault-storage-in-database/index.md)
 
 ### 16. Vault browse & discovery · needs a decision
 
@@ -334,6 +344,7 @@ Out of scope for the current build pass, kept so the plan stays honest.
 - **Search at scale**: blind index or per clearance tier indexes plus relevance ranking if the corpus outgrows the current scan · from spec 0008 · needs a decision
 - **Auth failure alerts**: extend the alert classifier to login and MFA failures · from spec 0010 · needs a decision
 - **Alert triage workflow**: unacknowledge, assignment, or severity on alert records · from spec 0010 · needs a decision
+- **Vault blob size check**: after the first production `migrate-blobs` run, confirm `document_blobs` size and backup duration stay acceptable; revisit object storage only if they do not · from spec 0015 · needs a decision
 - **Production deployment hardening**: KMS or HSM key management, object storage, and a shared rate limit store for multi worker deploys · from spec 0001 · needs a decision
 - **Step up re authentication for admin actions**: a fresh password or TOTP prompt before destructive admin operations · from spec 0005 · needs a decision
 - **Forced password change flag**: a permanent "must change password" account state for operations · from spec 0005 · needs a decision
