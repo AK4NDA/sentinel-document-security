@@ -314,7 +314,7 @@ Give each user personal flat folders for organizing their documents. Every folde
 - [x] Verify it: `/check verify document folders`
 - [x] Test it: `/test document folders`
 - [x] Review it (fresh model): `/check review document folders`
-- [ ] Document it: `/document document folders`
+- [x] Document it: `/document document folders`
       Spec [0014](../specs/0014-document-folders.md)
 
 ## Deferred
