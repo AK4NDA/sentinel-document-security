@@ -312,7 +312,7 @@ Give each user personal flat folders for organizing their documents. Every folde
   - [x] Filing paths: `folder_id` on upload and document PATCH move/unfile plus folder contents listing with clearance gate (AC-6 to AC-8)
   - [x] List integration and regression: `folder_id` filter, response fields, share scrub, full test suite on in memory SQLite (AC-9, AC-10, AC-12)
 - [x] Verify it: `/check verify document folders`
-- [ ] Test it: `/test document folders`
+- [x] Test it: `/test document folders`
 - [ ] Review it (fresh model): `/check review document folders`
 - [ ] Document it: `/document document folders`
       Spec [0014](../specs/0014-document-folders.md)

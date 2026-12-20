@@ -549,3 +549,176 @@ async def test_share_grantee_sees_doc_but_no_folder_identity(client, session_fac
     assert "folder" not in str(mine.json()).lower()
     await a.aclose()
     await b.aclose()
+
+
+# AC-1 edges: name trimming and length bounds
+
+
+async def test_create_folder_trims_name_and_bounds_length(client, session_factory):
+    await make_user(session_factory, "edge1")
+    await auth_client(client, "edge1")
+
+    padded = await create_folder(client, name="  Padded  ", classification=1)
+    assert padded["name"] == "Padded"
+
+    longest = "N" * 200
+    ok = await create_folder(client, name=longest, classification=1)
+    assert ok["name"] == longest
+
+    too_long = await client.post("/v1/folders", json={"name": "N" * 201, "classification": 1})
+    assert too_long.status_code == 422
+    bad_level = await client.post("/v1/folders", json={"name": "Zero", "classification": 0})
+    assert bad_level.status_code == 422
+
+
+# AC-4 edges: invalid classification on patch
+
+
+async def test_patch_folder_invalid_classification_422(client, session_factory):
+    await make_user(session_factory, "edge2")
+    await auth_client(client, "edge2")
+    folder = await create_folder(client)
+
+    assert (
+        await client.patch(f"/v1/folders/{folder['id']}", json={"classification": 9})
+    ).status_code == 422
+    assert (
+        await client.patch(f"/v1/folders/{folder['id']}", json={"name": "N" * 201})
+    ).status_code == 422
+
+
+# AC-2: document_count counts only documents the caller can read
+
+
+async def test_folder_document_count_excludes_unreadable(client, session_factory):
+    await make_user(session_factory, "cnt1", clearance=ClassificationLevel.TOP_SECRET)
+    await auth_client(client, "cnt1")
+    folder = await create_folder(client, name="Counted", classification=1)
+    up = await upload_doc(client, folder_id=folder["id"])
+    assert up.status_code == 201  # doc pinned to class 5
+
+    listing = await client.get("/v1/folders")
+    assert listing.json()["folders"][0]["document_count"] == 1
+
+    # Drop clearance: the class 5 doc is no longer readable, so it must not count.
+    await set_clearance(session_factory, "cnt1", ClassificationLevel.UNCLASSIFIED)
+    listing = await client.get("/v1/folders")
+    folders = listing.json()["folders"]
+    assert [f["name"] for f in folders] == ["Counted"]
+    assert folders[0]["document_count"] == 0
+
+    # Contents endpoint agrees: folder level 1 still open, doc filtered out.
+    contents = await client.get(f"/v1/folders/{folder['id']}/documents")
+    assert contents.status_code == 200
+    assert contents.json()["total"] == 0
+
+
+# AC-6: folder reads and contents listings are audited
+
+
+async def test_folder_reads_are_audited(client, session_factory):
+    await make_user(session_factory, "aud1")
+    await auth_client(client, "aud1")
+    folder = await create_folder(client, classification=1)
+
+    assert (await client.get(f"/v1/folders/{folder['id']}")).status_code == 200
+    assert (await client.get(f"/v1/folders/{folder['id']}/documents")).status_code == 200
+
+    reads = await audit_rows(session_factory, "folder.read")
+    assert len(reads) == 1 and reads[0].outcome == "allowed"
+    docs = await audit_rows(session_factory, "folder.documents")
+    assert len(docs) == 1 and docs[0].outcome == "allowed"
+
+
+# AC-7, AC-8: filing denied when the folder sits above the actor's clearance
+
+
+async def test_filing_into_folder_above_clearance_403(client, session_factory):
+    await make_user(session_factory, "fil5", clearance=ClassificationLevel.UNCLASSIFIED)
+    await auth_client(client, "fil5")
+    up = await upload_doc(client)  # class 1 doc
+    assert up.status_code == 201
+
+    # Raise clearance to build a class 5 folder, then drop back to SECRET.
+    await set_clearance(session_factory, "fil5", ClassificationLevel.TOP_SECRET)
+    folder = await create_folder(client, name="Vault", classification=5)
+    await set_clearance(session_factory, "fil5", ClassificationLevel.SECRET)
+
+    moved = await client.patch(f"/v1/documents/{up.json()['id']}", json={"folder_id": folder["id"]})
+    assert moved.status_code == 403
+    denied = await denied_rows(session_factory, "document.move")
+    assert denied and denied[-1].details["folder_classification"] == 5
+
+    uploaded = await upload_doc(client, folder_id=folder["id"])
+    assert uploaded.status_code == 403
+    denied = await denied_rows(session_factory, "document.upload")
+    assert denied and denied[-1].details["reason"] == "clearance"
+
+
+# AC-10: folder level never gates document access outside the folder listing
+
+
+async def test_folder_level_never_gates_document_access(client, session_factory):
+    await make_user(session_factory, "gate2", clearance=ClassificationLevel.UNCLASSIFIED)
+    await auth_client(client, "gate2")
+    up = await upload_doc(client, title="Open")  # class 1 doc
+    assert up.status_code == 201
+    doc_id = up.json()["id"]
+
+    # File it into a class 5 folder while cleared for Top Secret, then drop back.
+    await set_clearance(session_factory, "gate2", ClassificationLevel.TOP_SECRET)
+    folder = await create_folder(client, name="Sealed", classification=5)
+    filed = await client.patch(f"/v1/documents/{doc_id}", json={"folder_id": folder["id"]})
+    assert filed.status_code == 200, filed.text
+    await set_clearance(session_factory, "gate2", ClassificationLevel.UNCLASSIFIED)
+
+    # Folder contents are gated by the folder level...
+    assert (await client.get(f"/v1/folders/{folder['id']}/documents")).status_code == 403
+    # ...but the document itself stays readable under the normal rules.
+    meta = await client.get(f"/v1/documents/{doc_id}")
+    assert meta.status_code == 200
+    assert meta.json()["folder_id"] == folder["id"]
+    content = await client.get(f"/v1/documents/{doc_id}/content")
+    assert content.status_code == 200
+    listing = await client.get("/v1/documents")
+    assert doc_id in [d["id"] for d in listing.json()["documents"]]
+
+
+# AC-12: folder_id survives edits, restores, and document deletion frees the folder
+
+
+async def test_folder_id_survives_edit_and_restore(client, session_factory):
+    await make_user(session_factory, "ver1", clearance=ClassificationLevel.SECRET)
+    await auth_client(client, "ver1")
+    folder = await create_folder(client, classification=2)
+    up = await upload_doc(client, folder_id=folder["id"], content=b"v1")
+    assert up.status_code == 201
+    doc_id = up.json()["id"]
+
+    edit = await client.post(
+        f"/v1/documents/{doc_id}/versions",
+        files={"file": ("doc.txt", b"v2", "text/plain")},
+    )
+    assert edit.status_code == 201, edit.text
+    assert edit.json()["folder_id"] == folder["id"]
+
+    restore = await client.post(f"/v1/documents/{doc_id}/versions/1/restore")
+    assert restore.status_code == 201, restore.text
+    assert restore.json()["folder_id"] == folder["id"]
+
+
+async def test_delete_document_frees_folder(client, session_factory):
+    await make_user(session_factory, "ver2")
+    await auth_client(client, "ver2")
+    folder = await create_folder(client, classification=1)
+    up = await upload_doc(client, folder_id=folder["id"])
+    doc_id = up.json()["id"]
+
+    blocked = await client.delete(f"/v1/folders/{folder['id']}")
+    assert blocked.status_code == 409
+
+    deleted = await client.delete(f"/v1/documents/{doc_id}")
+    assert deleted.status_code == 204
+
+    freed = await client.delete(f"/v1/folders/{folder['id']}")
+    assert freed.status_code == 204
