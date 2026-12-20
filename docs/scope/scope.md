@@ -28,7 +28,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 15  | Vault storage in database          | Vault pivot | planned    |
 | 16  | Vault browse & discovery           | Vault pivot | planned    |
 | 17  | Step up auth for sensitive reads   | Vault pivot | planned    |
-| 18  | Document folders                   | Vault pivot | in-progress |
+| 18  | Document folders                   | Vault pivot | done        |
 
 ## Foundations
 
@@ -301,7 +301,7 @@ Require a fresh TOTP code before downloading Secret or Top Secret documents, reu
 
 - [ ] Design it (spec): `/architect step up auth for sensitive reads`
 
-### 18. Document folders · in-progress
+### 18. Document folders · done
 
 Give each user personal flat folders for organizing their documents. Every folder carries its own classification level that gates browsing its contents (owner always sees the folder shell, contents require clearance for everyone including the owner), while document access everywhere else stays governed by the existing clearance, ownership, and share rules. Folders are unique per owner case insensitively, non empty folders cannot be deleted, filing requires folder ownership plus clearance covering the folder level, and every folder and filing action is audited. Spawned from the frontend prototype work; spec 0014 records the full design.
 **Done when:** a user can create, rename, relevel, and delete folders, file and unfile documents on upload and via PATCH, browse folder contents under the clearance gate, filter the document list by folder, and every action lands in the audit log.

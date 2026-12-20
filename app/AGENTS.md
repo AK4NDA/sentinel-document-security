@@ -16,7 +16,8 @@ Layered monolith. Routers in `api/` are thin: they parse requests, call one serv
 | `services/audit.py` | Hash chained audit append, canonical hashing, `verify_chain`, `verify_summary`, `list_entries` |
 | `services/alerts.py` | Alert classifier hooked inside `audit.append`, hourly cap, alert feed list and acknowledge |
 | `api/alerts.py` | `GET /v1/alerts` and `POST /v1/alerts/{id}/acknowledge` for admin and auditor |
-| `services/documents.py` | Document loop: upload, read, version, delete with policy + audit |
+| `services/documents.py` | Document loop: upload, read, version, delete, folder filing with policy + audit |
+| `services/folders.py` | Personal classified folders: CRUD, clearance gated contents, audited (spec 0014) |
 | `services/mfa.py` | TOTP enrollment, pending challenge tokens, verify exchange |
 | `services/sessions.py` | Opaque token issue, SHA-256 storage, sliding expiry, revocation |
 | `services/search.py` | Full text search over sealed `search_text` extracts |
@@ -32,6 +33,7 @@ Layered monolith. Routers in `api/` are thin: they parse requests, call one serv
 - Audit actor is stored as a snapshot (id, username, role), never a live FK, so records survive deletes.
 - The alert classifier runs inside `audit.append` on every append path; `alert.*` actions never raise alerts, and `ALERT_HOURLY_CAP` (default 20) caps alerts per actor per type per rolling hour as a best effort bound.
 - Classification is an `IntEnum` rank 1 to 5 (`UNCLASSIFIED` to `TOP_SECRET`); read allowed when `user.clearance >= classification`, writes pinned to the writer's clearance (strict no write down).
+- Folders are owner private compartments: `folder.classification` gates only `GET /v1/folders/{id}/documents`, document access rules are unchanged, and `to_meta` scrubs `folder_id` for non owners.
 - `mfa_challenges` and sessions store only SHA-256 token hashes; TOTP secrets are AES-GCM sealed on the user row.
 - Account lockout (5 failures, 15 minutes) is shared across login, MFA verify, and enroll confirm via `services/lockout.py`.
 - `document_versions.search_text` is an AES-GCM sealed plaintext extract capped at 2 MB, written on upload/edit/restore; `services/search.py` filters candidates by clearance in SQL, then decrypts and token matches in memory. Extraction is CPU bound and runs via `asyncio.to_thread`.
@@ -55,5 +57,9 @@ Layered monolith. Routers in `api/` are thin: they parse requests, call one serv
 - [0008 full text search](../docs/specs/0008-full-text-search/index.md)
 - [0009 per user document sharing](../docs/specs/0009-per-user-document-sharing/index.md)
 - [0010 access alerts](../docs/specs/0010-access-alerts/index.md)
+- [0011 runnable demo packaging](../docs/specs/0011-runnable-demo-packaging/index.md)
+- [0012 maintenance and retention](../docs/specs/0012-maintenance-retention.md)
+- [0013 audit log export](../docs/specs/0013-audit-log-export.md)
+- [0014 document folders](../docs/specs/0014-document-folders.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._
