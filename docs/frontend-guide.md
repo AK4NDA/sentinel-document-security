@@ -223,6 +223,7 @@ change classification; display it, do not edit it.
 | GET    | `/{doc_id}/versions`                  | Version list |
 | GET    | `/{doc_id}/versions/{n}/content`      | Download one version |
 | POST   | `/{doc_id}/versions/{n}/restore`      | Restore as new latest version |
+| PATCH  | `/{doc_id}`                           | Move/unfile: `{"folder_id": "uuid" \| null}`, field required |
 | DELETE | `/{doc_id}`                           | Delete document |
 | GET    | `/{doc_id}/shares`                    | List shares (owner only) |
 | POST   | `/{doc_id}/shares`                    | Grant share `{user_id}` |
@@ -253,11 +254,17 @@ client side checks alone, the server enforces it.
   "title": "Quarterly Report",
   "description": null,
   "owner_id": "uuid",
+  "folder_id": "uuid" | null,
   "classification": 4,
   "created_at": "...",
   "updated_at": "..."
 }
 ```
+
+`folder_id` is only populated for your own documents; other readers see `null`
+because folder identity is private to the owner. Upload and `PATCH /{doc_id}`
+accept `folder_id` to file, move, or unfile (explicit `null`); the field is
+required on PATCH, so an empty body is `422`. See Folders below.
 
 `GET /{doc_id}/content` returns the decrypted bytes with the stored MIME
 type and a `Content-Disposition: attachment` header, so browsers download
@@ -301,6 +308,27 @@ Share rules to reflect in the UI:
   regardless of the grantee's clearance. It never grants write access.
 - Grantee lookup uses `GET /v1/users/lookup?username=<prefix>`; requires at
   least 2 characters.
+
+### Folders (`/v1/folders`, role `user` only)
+
+Personal flat folders for organizing your documents. Each folder has a
+`classification` (1 to 5) that gates browsing its contents, never the
+documents themselves: a document inside a high folder stays readable through
+the normal document rules.
+
+| Method | Path | Notes |
+| ------ | ---- | ----- |
+| POST   | ``   | Create `{name, classification}` |
+| GET    | ``   | List own folders, all levels, with `document_count` |
+| GET    | `/{folder_id}` | Folder detail |
+| PATCH  | `/{folder_id}` | Rename and/or relevel `{name?, classification?}` |
+| DELETE | `/{folder_id}` | `409` while non empty |
+| GET    | `/{folder_id}/documents` | Paginated readable contents |
+
+Rules: names unique per owner case-insensitively; non-owners and missing ids
+both get `404`; a folder above your clearance shows in your list but its
+contents return `403`. Filing uses `folder_id` on upload or
+`PATCH /v1/documents/{id}` and never creates a new version.
 
 ### Admin user management
 
@@ -473,9 +501,19 @@ interface DocumentMeta {
   title: string;
   description: string | null;
   owner_id: string;
+  folder_id: string | null;
   classification: Classification;
   created_at: string;
   updated_at: string;
+}
+
+interface FolderOut {
+  id: string;
+  name: string;
+  classification: Classification;
+  created_at: string;
+  updated_at: string;
+  document_count: number | null;
 }
 
 interface VersionMeta {

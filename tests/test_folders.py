@@ -722,3 +722,64 @@ async def test_delete_document_frees_folder(client, session_factory):
 
     freed = await client.delete(f"/v1/folders/{folder['id']}")
     assert freed.status_code == 204
+
+
+# Review fixes: lowered name length bound, move body contract, folder_id privacy
+
+
+async def test_folder_name_lower_expansion_rejected(client, session_factory):
+    # "İ".lower() expands to two code points, so 200 chars can exceed the
+    # name_lower String(200) column and 500 on Postgres without this guard.
+    await make_user(session_factory, "exp1")
+    await auth_client(client, "exp1")
+
+    expanding = "İ" * 200
+    assert (
+        await client.post("/v1/folders", json={"name": expanding, "classification": 1})
+    ).status_code == 422
+
+    folder = await create_folder(client, name="Safe")
+    assert (
+        await client.patch(f"/v1/folders/{folder['id']}", json={"name": expanding})
+    ).status_code == 422
+
+
+async def test_move_document_empty_body_422(client, session_factory):
+    await make_user(session_factory, "mv1")
+    await auth_client(client, "mv1")
+    up = await upload_doc(client)
+    doc_id = up.json()["id"]
+
+    # folder_id is required on PATCH: {} is 422, explicit null unfiles.
+    assert (await client.patch(f"/v1/documents/{doc_id}", json={})).status_code == 422
+
+
+async def test_folder_id_hidden_from_non_owner(client, session_factory):
+    await make_user(session_factory, "ownA", clearance=ClassificationLevel.TOP_SECRET)
+    await make_user(session_factory, "ownB", clearance=ClassificationLevel.TOP_SECRET)
+    a = await new_client()
+    b = await new_client()
+    await auth_client(a, "ownA")
+    await auth_client(b, "ownB")
+
+    folder = await create_folder(a, classification=1)
+    up = await upload_doc(a, title="Filed", folder_id=folder["id"])
+    assert up.status_code == 201
+    doc_id = up.json()["id"]
+    assert up.json()["folder_id"] == folder["id"]
+
+    # Owner sees the folder id; any other cleared reader sees null.
+    meta_a = await a.get(f"/v1/documents/{doc_id}")
+    assert meta_a.json()["folder_id"] == folder["id"]
+    meta_b = await b.get(f"/v1/documents/{doc_id}")
+    assert meta_b.status_code == 200
+    assert meta_b.json()["folder_id"] is None
+
+    # Search results follow the same rule.
+    search_b = await b.get("/v1/documents/search", params={"q": "Filed"})
+    assert search_b.status_code == 200
+    hits = [d for d in search_b.json()["documents"] if d["id"] == doc_id]
+    assert hits and hits[0]["folder_id"] is None
+
+    await a.aclose()
+    await b.aclose()

@@ -16,6 +16,7 @@ handling, and the security behaviors the UI must account for.
   - [Users](#users)
   - [Documents](#documents)
   - [Shares](#shares)
+  - [Folders](#folders-officer-role)
   - [Audit](#audit)
   - [Alerts](#alerts)
 - [Error handling](#error-handling)
@@ -246,10 +247,11 @@ Classification appears on `DocumentMeta.classification` as an integer.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/v1/documents` | `multipart/form-data`: `file`, `title` (required, ≤300), `description` (optional, ≤2000) | 201 `DocumentMeta` |
-| GET | `/v1/documents` | — | `{"documents": [DocumentMeta...]}` — own docs only, newest first |
+| POST | `/v1/documents` | `multipart/form-data`: `file`, `title` (required, ≤300), `description` (optional, ≤2000), `folder_id` (optional uuid) | 201 `DocumentMeta` |
+| GET | `/v1/documents` | query `folder_id=<uuid>` or `folder_id=none` (unfiled) | `{"documents": [DocumentMeta...]}` — own docs only, newest first |
 | GET | `/v1/documents/search?q=<text>&limit=<1-200>&offset=<>=0` | — | `{"documents":[...], "total": n, "limit": n, "offset": n}` |
 | GET | `/v1/documents/{id}` | — | `DocumentMeta` |
+| PATCH | `/v1/documents/{id}` | `{"folder_id": "<uuid>" | null}` — field required; `null` unfiles | `DocumentMeta` |
 | GET | `/v1/documents/{id}/content` | — | **raw file bytes**, `Content-Disposition: attachment; filename="..."`, `Content-Type` = stored mime |
 | POST | `/v1/documents/{id}/versions` | `multipart/form-data`: `file`, optional `title`, `description` | 201 `DocumentMeta` |
 | GET | `/v1/documents/{id}/versions` | — | `{"versions": [VersionMeta...]}` newest first, only versions ≤ your clearance (all versions if shared with you) |
@@ -265,10 +267,15 @@ Classification appears on `DocumentMeta.classification` as an integer.
 ```json
 {
   "id": "...", "title": "...", "description": "..." | null,
-  "owner_id": "...", "classification": 3,
+  "owner_id": "...", "folder_id": "..." | null, "classification": 3,
   "created_at": "...", "updated_at": "..."
 }
 ```
+
+`folder_id` is the document's folder, `null` when unfiled. It is only populated
+for the document's owner: any other cleared reader (or share grantee) sees
+`null`, because folder identity is private to the owner. Folder names are never
+in document responses; resolve them via `GET /v1/folders`.
 
 `VersionMeta`: `{version_number, classification, size_bytes, mime_type, created_by
 (username string), created_at, is_current}`.
@@ -309,6 +316,33 @@ Search:
   `user_id`.
 - Only the document owner can list/grant/revoke shares. Access is read-only for the
   grantee; revocation takes effect immediately.
+
+### Folders (officer role)
+
+Personal, flat, owner-private folders for organizing documents. Each folder has its
+own `classification` (1–5) that gates browsing its contents but never gates the
+documents themselves: a document inside a high folder is still readable through the
+normal document rules (clearance, ownership, shares).
+
+| Method | Path | Body / query | Response |
+|---|---|---|---|
+| POST | `/v1/folders` | `{"name": str (≤200), "classification": 1-5}` | `FolderOut` |
+| GET | `/v1/folders` | — | `{"folders": [FolderOut...]}` — own folders at every level, each with `document_count` of readable docs |
+| GET | `/v1/folders/{id}` | — | `FolderOut` |
+| PATCH | `/v1/folders/{id}` | `{"name"?, "classification"?}` — at least one required | `FolderOut` |
+| DELETE | `/v1/folders/{id}` | — | 204; `409` while any document (at any classification) is filed inside |
+| GET | `/v1/folders/{id}/documents` | `?limit=&offset=` | `{"documents": [DocumentMeta...], "total", "limit", "offset"}` |
+
+`FolderOut`: `{id, name, classification, created_at, updated_at, document_count}` —
+`document_count` is populated on the list endpoint and `null` elsewhere. Folder names
+are unique per owner case-insensitively (`409` on duplicates). Non-owners and
+nonexistent ids both return `404`, so folder existence is never revealed; a folder
+classified above your clearance still appears in your own list (you see the shell)
+but its contents endpoint returns `403`.
+
+Filing a document uses `folder_id` on upload or `PATCH /v1/documents/{id}` (see the
+Documents table). The target folder must be yours and at or below your clearance;
+violations return audited `403`/`404`. Filing never creates a new document version.
 
 ### Audit (auditor only)
 

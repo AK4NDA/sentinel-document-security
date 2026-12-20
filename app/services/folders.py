@@ -25,6 +25,7 @@ async def _deny(
     folder_id: uuid.UUID | None = None,
     status_code: int = status.HTTP_403_FORBIDDEN,
     details: dict | None = None,
+    message: str | None = None,
 ) -> None:
     await audit.record_denial(
         db,
@@ -35,13 +36,16 @@ async def _deny(
         target_id=str(folder_id) if folder_id else None,
         details=details,
     )
-    raise HTTPException(status_code, "forbidden" if status_code == 403 else "not found")
+    detail = message or ("forbidden" if status_code == 403 else "not found")
+    raise HTTPException(status_code, detail)
 
 
 def _clean_name(name: str) -> str:
     cleaned = name.strip()
     if not cleaned:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "name must not be blank")
+    if len(cleaned.lower()) > MAX_NAME_LENGTH:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "name too long")
     return cleaned
 
 
@@ -164,6 +168,8 @@ async def get(db: AsyncSession, actor: User, folder_id: uuid.UUID) -> Folder:
 
     async def attempt(session: AsyncSession) -> Folder:
         fresh = await _owned_folder(session, folder_id, actor.id)
+        if fresh is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         await audit.append(
             session,
             action="folder.read",
@@ -204,6 +210,8 @@ async def update(
 
     async def attempt(session: AsyncSession) -> Folder:
         fresh = await _owned_folder(session, folder_id, actor.id)
+        if fresh is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         details: dict = {}
         if cleaned is not None and cleaned != fresh.name:
             details["name"] = {"from": fresh.name, "to": cleaned}
@@ -262,6 +270,8 @@ async def delete(db: AsyncSession, actor: User, folder_id: uuid.UUID) -> None:
 
     async def attempt(session: AsyncSession):
         fresh = await _owned_folder(session, folder_id, actor.id)
+        if fresh is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         await audit.append(
             session,
             action="folder.delete",
@@ -276,9 +286,16 @@ async def delete(db: AsyncSession, actor: User, folder_id: uuid.UUID) -> None:
 
     try:
         await audit.transact(db, attempt)
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "folder is not empty") from exc
+    except IntegrityError:
+        await _deny(
+            db,
+            "folder.delete",
+            actor,
+            "not_empty",
+            folder_id=folder_id,
+            status_code=status.HTTP_409_CONFLICT,
+            message="folder is not empty",
+        )
     except audit.AuditChainFork:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR) from None
 

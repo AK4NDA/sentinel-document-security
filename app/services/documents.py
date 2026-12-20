@@ -94,7 +94,7 @@ async def _audit_reject(
     )
 
 
-def to_meta(doc: Document) -> DocumentMeta:
+def to_meta(doc: Document, viewer: User | None = None) -> DocumentMeta:
     version = doc.current_version
     if version is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "document has no version")
@@ -103,7 +103,7 @@ def to_meta(doc: Document) -> DocumentMeta:
         title=doc.title,
         description=doc.description,
         owner_id=doc.owner_id,
-        folder_id=doc.folder_id,
+        folder_id=doc.folder_id if viewer is None or doc.owner_id == viewer.id else None,
         classification=version.classification,
         created_at=doc.created_at,
         updated_at=doc.updated_at,
@@ -314,6 +314,9 @@ async def move(
 
     async def attempt(session: AsyncSession) -> Document:
         fresh = await _fetch_document(session, doc_id)
+        if fresh is None:
+            await session.rollback()
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         from_folder_id = fresh.folder_id
         fresh.folder_id = target_folder_id
         fresh.updated_at = datetime.now(UTC)
@@ -334,6 +337,18 @@ async def move(
 
     try:
         doc = await audit.transact(db, attempt)
+    except IntegrityError:
+        await db.rollback()
+        await audit.record_denial(
+            db,
+            action=action,
+            actor=actor,
+            reason="folder_missing",
+            target_type="document",
+            target_id=str(doc_id),
+            details={"folder_id": str(target_folder_id) if target_folder_id else None},
+        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
     except audit.AuditChainFork:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR) from None
     await db.refresh(doc, attribute_names=["current_version"])
@@ -387,6 +402,8 @@ async def read_meta(db: AsyncSession, actor: User, doc_id: uuid.UUID) -> Documen
 
     async def attempt(session: AsyncSession) -> Document:
         fresh = await _fetch_document(session, doc_id)
+        if fresh is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         share_details = await _share_audit_details(session, doc_id, actor, doc_classification)
         await audit.append(
             session,
@@ -403,7 +420,7 @@ async def read_meta(db: AsyncSession, actor: User, doc_id: uuid.UUID) -> Documen
         doc = await audit.transact(db, attempt)
     except audit.AuditChainFork:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR) from None
-    return to_meta(doc)
+    return to_meta(doc, actor)
 
 
 def _download_filename(title: str, mime_type: str) -> str:
@@ -491,6 +508,9 @@ async def edit(
 
     async def attempt(session: AsyncSession) -> Document:
         doc = await _fetch_document(session, doc_id)
+        if doc is None:
+            await session.rollback()
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         max_version = (
             await session.execute(
                 select(func.max(DocumentVersion.version_number)).where(
@@ -755,6 +775,9 @@ async def restore(
 
     async def attempt(session: AsyncSession) -> Document:
         doc = await _fetch_document(session, doc_id)
+        if doc is None:
+            await session.rollback()
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         if doc.current_version_id == src["id"]:
             await session.rollback()
             raise HTTPException(status.HTTP_409_CONFLICT, "version is already current")
@@ -823,6 +846,8 @@ async def delete(db: AsyncSession, actor: User, doc_id: uuid.UUID) -> None:
 
     async def attempt(session: AsyncSession):
         doc = await _fetch_document(session, doc_id)
+        if doc is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
         await audit.append(
             session,
             action="document.delete",

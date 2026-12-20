@@ -82,7 +82,7 @@ async def search(
     page = matches[offset : offset + limit]
     # Build response objects before transact: a chain fork rollback expires
     # ORM state, and the retry must not touch it.
-    metas = [to_meta(doc) for doc in page]
+    metas = [to_meta(doc, actor) for doc in page]
     snapshot = audit.actor_kwargs(actor)
 
     async def attempt(session: AsyncSession) -> list[DocumentMeta]:
