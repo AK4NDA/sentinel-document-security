@@ -11,6 +11,7 @@ from app.models.enums import ClassificationLevel, UserRole
 from app.models.folder import Folder
 from app.models.mfa_challenge import MfaChallenge
 from app.models.session import Session
+from app.models.step_up_grant import StepUpGrant
 from app.models.user import User
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "Folder",
     "MfaChallenge",
     "Session",
+    "StepUpGrant",
     "User",
     "UserRole",
 ]

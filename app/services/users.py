@@ -12,7 +12,7 @@ from app.models import MfaChallenge, User, UserRole
 from app.models import Session as UserSession
 from app.schemas.users import UserAdminPatch, UserCreate, UserLookupOut
 from app.security import passwords
-from app.services import audit
+from app.services import audit, step_up
 
 PATCH_ACTION = "user.privilege_update"
 
@@ -109,6 +109,7 @@ async def set_active(db: AsyncSession, actor: User, user_id: uuid.UUID, *, activ
         target.is_active = active
         if not active:
             await session.execute(delete(MfaChallenge).where(MfaChallenge.user_id == user_id))
+            await step_up.revoke_for_user(session, user_id)
         await audit.append(
             session,
             action=action,
@@ -188,6 +189,7 @@ async def reset_password(
         target.locked_until = None
         count = await _revoke_all_sessions(session, user_id)
         await session.execute(delete(MfaChallenge).where(MfaChallenge.user_id == user_id))
+        await step_up.revoke_for_user(session, user_id)
         await audit.append(
             session,
             action=action,

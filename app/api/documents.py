@@ -1,12 +1,14 @@
 """Classified document endpoints (officer role only)."""
 
 import uuid
+from typing import Annotated
 
 from fastapi import (
     APIRouter,
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Path,
     Query,
@@ -124,10 +126,13 @@ async def get_document(
 @router.get("/{doc_id}/content")
 async def get_document_content(
     doc_id: uuid.UUID,
+    x_step_up_grant: Annotated[str | None, Header()] = None,
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(require_role("document.download", OFFICER)),
 ):
-    plaintext, filename, mime = await documents_service.read_content(db, actor, doc_id)
+    plaintext, filename, mime = await documents_service.read_content(
+        db, actor, doc_id, grant_token=x_step_up_grant
+    )
     return Response(
         content=plaintext,
         media_type=mime,
@@ -175,11 +180,12 @@ async def list_versions(
 async def get_version_content(
     doc_id: uuid.UUID,
     version_number: int = Path(ge=1),
+    x_step_up_grant: Annotated[str | None, Header()] = None,
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(require_role("document.version_download", OFFICER)),
 ):
     plaintext, filename, mime = await documents_service.read_version_content(
-        db, actor, doc_id, version_number
+        db, actor, doc_id, version_number, grant_token=x_step_up_grant
     )
     return Response(
         content=plaintext,

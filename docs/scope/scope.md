@@ -27,7 +27,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 14  | Audit log export                   | Hardening  | done        |
 | 15  | Vault storage in database          | Vault pivot | done |
 | 16  | Vault browse & discovery           | Vault pivot | done |
-| 17  | Step up auth for sensitive reads   | Vault pivot | planned    |
+| 17  | Step up auth for sensitive reads   | Vault pivot | done |
 | 18  | Document folders                   | Vault pivot | done        |
 
 ## Foundations
@@ -313,12 +313,22 @@ Let a user see every document their clearance and shares permit, not only their 
 - [x] Document it: `/document vault browse & discovery`
       Spec [0016](../specs/0016-vault-browse-and-discovery/index.md) · code in `app/api/vault.py`, `app/services/vault.py`, `app/schemas/vault.py`, `app/services/search.py`
 
-### 17. Step up auth for sensitive reads · needs a decision
+### 17. Step up auth for sensitive reads · done
 
 Require a fresh TOTP code before downloading Secret or Top Secret documents, reusing the existing MFA challenge plumbing from spec 0004. Meta reads, listings, and lower classifications stay single factor; every step up prompt, success, failure, and bypass attempt is audited, and failed codes count toward the shared lockout policy.
 **Done when:** downloading a Secret or Top Secret document without a valid fresh code returns a challenge instead of bytes, a correct code completes the download within its validity window, replayed or expired codes are rejected, and the full attempt trail lands in the audit log.
 
-- [ ] Design it (spec): `/architect step up auth for sensitive reads`
+- [x] Design it (spec): `/architect step up auth for sensitive reads`
+- [x] Build it: `/develop step up auth for sensitive reads`
+  - [x] Schema and challenge plumbing: `mfa_challenges.purpose` column with check constraint, `step_up_grants` table and model, purpose filters in `create_challenge`/`verify_challenge` (AC-1, AC-10)
+  - [x] Step up service and confirm endpoint: `services/step_up.py` issue/confirm/validate/revoke, `STEP_UP_TTL_SECONDS`, `POST /v1/auth/step-up/confirm` with rate limit and `GATE_ACTIONS` entry (AC-4 to AC-9, AC-13, AC-14)
+  - [x] Download gate and revocation: `X-Step-Up-Grant` check in both content services before blob load, 403 challenge flow with dual audit, revocation hooks in disable/password reset/MFA reset (AC-2, AC-3, AC-7, AC-8, AC-11, AC-12)
+  - [x] Tests: migration shape, challenge/confirm/grant flows, lockout and replay, purpose isolation, grant reuse and expiry, revocation, share admitted gating, audit rows, role denials (AC-1 to AC-14)
+- [x] Verify it: `/check verify step up auth for sensitive reads`
+- [x] Test it: `/test step up auth for sensitive reads`
+- [x] Review it (fresh model): `/check review step up auth for sensitive reads`
+- [x] Document it: `/document step up auth for sensitive reads`
+      Spec [0017](../specs/0017-step-up-auth-sensitive-reads/index.md) · code in `app/services/step_up.py`, `app/api/auth.py`, `app/services/documents.py`, `app/models/step_up_grant.py`
 
 ### 18. Document folders · done
 

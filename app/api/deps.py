@@ -79,6 +79,7 @@ GATE_ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/v1/users/{user_id}/sessions/revoke"): "session.revoke_all",
     ("POST", "/v1/users/{user_id}/reset-password"): "user.password_reset",
     ("POST", "/v1/users/{user_id}/mfa/reset"): "mfa.reset",
+    ("POST", "/v1/auth/step-up/confirm"): "auth.step_up",
     ("GET", "/v1/audit/entries"): "audit.entries_list",
     ("GET", "/v1/audit/export"): "audit.export",
     ("POST", "/v1/audit/verify"): "audit.verify",

@@ -47,11 +47,16 @@ def _challenge_usable(row: MfaChallenge, now: datetime) -> bool:
     )
 
 
-async def create_challenge(db: AsyncSession, user: User) -> tuple[str, int]:
-    """Issue a pending token; deletes the user's prior unconsumed challenges."""
+async def create_challenge(
+    db: AsyncSession, user: User, *, purpose: str = "login"
+) -> tuple[str, int]:
+    """Issue a pending token; deletes the user's prior unconsumed challenges
+    of the same purpose only, so login and step up challenges never evict
+    each other (spec 0017 AC-10)."""
     await db.execute(
         delete(MfaChallenge).where(
             MfaChallenge.user_id == user.id,
+            MfaChallenge.purpose == purpose,
             MfaChallenge.consumed_at.is_(None),
         )
     )
@@ -61,6 +66,7 @@ async def create_challenge(db: AsyncSession, user: User) -> tuple[str, int]:
     row = MfaChallenge(
         user_id=user.id,
         token_hash=_hash_token(token),
+        purpose=purpose,
         created_at=now,
         expires_at=now + timedelta(seconds=ttl),
         attempts=0,
@@ -191,7 +197,10 @@ async def verify_challenge(
     """Exchange a pending token plus TOTP code for a real session."""
     now = datetime.now(UTC)
     result = await db.execute(
-        select(MfaChallenge).where(MfaChallenge.token_hash == _hash_token(pending_token))
+        select(MfaChallenge).where(
+            MfaChallenge.token_hash == _hash_token(pending_token),
+            MfaChallenge.purpose == "login",
+        )
     )
     challenge = result.scalar_one_or_none()
     actor: User | None = None
@@ -299,6 +308,9 @@ async def reset_mfa(db: AsyncSession, target: User, actor: User) -> None:
         ).scalars():
             row.revoked_at = now
         await session.execute(delete(MfaChallenge).where(MfaChallenge.user_id == target_user.id))
+        from app.services import step_up
+
+        await step_up.revoke_for_user(session, target_user.id)
         await audit.append(
             session,
             action=RESET_ACTION,
