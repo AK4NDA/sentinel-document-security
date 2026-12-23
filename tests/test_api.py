@@ -15,6 +15,7 @@ from app.models import (
     AuditLog,
     ClassificationLevel,
     Document,
+    DocumentBlob,
     DocumentVersion,
     User,
     UserRole,
@@ -999,8 +1000,12 @@ async def test_upload_document_encrypts_and_audits(client, session_factory, tmp_
         assert version.key_version == "1"
         assert doc.current_version_id == version.id
 
-        blob = get_settings().upload_dir / version.blob_path
-        stored = blob.read_bytes()
+        blob_row = (
+            await session.execute(
+                select(DocumentBlob).where(DocumentBlob.content_sha256 == version.content_sha256)
+            )
+        ).scalar_one()
+        stored = bytes(blob_row.ciphertext)
         assert b"top secret plans" not in stored
 
         rows = await audit_rows(session_factory)
@@ -1551,7 +1556,6 @@ async def test_restore_appends_version_and_preserves_history(client, session_fac
         source = versions[0]
         assert doc.current_version_id == new_version.id
         assert new_version.content_sha256 == source.content_sha256
-        assert new_version.blob_path == source.blob_path
         assert new_version.size_bytes == source.size_bytes
         assert new_version.mime_type == source.mime_type
         assert new_version.key_id == source.key_id
@@ -1751,8 +1755,13 @@ async def tamper_version_blob(
                 )
             )
         ).scalar_one()
-        path = get_settings().upload_dir / version.blob_path
-    path.write_bytes(encryption.seal(plaintext))
+        blob = (
+            await session.execute(
+                select(DocumentBlob).where(DocumentBlob.content_sha256 == version.content_sha256)
+            )
+        ).scalar_one()
+        blob.ciphertext = encryption.seal(plaintext)
+        await session.commit()
 
 
 async def test_version_content_readable_by_cleared_non_owner(client, session_factory):
@@ -1831,6 +1840,42 @@ async def test_restore_does_not_verify_source_blob(client, session_factory):
     assert content.status_code == 500
     rows = await denied_rows(session_factory, "document.download")
     assert any(r.details.get("reason") == "integrity_mismatch" for r in rows)
+
+
+async def test_identical_uploads_share_one_blob_row(client, session_factory):
+    """AC-3 (spec 0015): identical plaintext maps to a single document_blobs row."""
+    await make_user(session_factory, "dedup1")
+    await auth_client(client, "dedup1")
+
+    first = await upload_doc(client, title="one", content=b"same bytes")
+    second = await upload_doc(client, title="two", content=b"same bytes")
+    assert first.status_code == 201 and second.status_code == 201
+
+    async with session_factory() as session:
+        blobs = (await session.execute(select(DocumentBlob))).scalars().all()
+        assert len(blobs) == 1
+        versions = (await session.execute(select(DocumentVersion))).scalars().all()
+        assert len(versions) == 2
+        assert {v.content_sha256 for v in versions} == {blobs[0].content_sha256}
+
+
+async def test_restore_reuses_existing_blob_row(client, session_factory):
+    """AC-5 (spec 0015): restore points the new version at the existing
+    content hash, so document_blobs gains no row."""
+    await make_user(session_factory, "vowner18")
+    await auth_client(client, "vowner18")
+    upload = await upload_doc(client, content=b"alpha")
+    doc_id = upload.json()["id"]
+    await edit_doc(client, doc_id, b"beta")
+
+    async def blob_count() -> int:
+        async with session_factory() as session:
+            return len((await session.execute(select(DocumentBlob))).scalars().all())
+
+    before = await blob_count()
+    restore = await client.post(f"/v1/documents/{doc_id}/versions/1/restore")
+    assert restore.status_code == 201, restore.text
+    assert await blob_count() == before
 
 
 async def test_version_endpoints_require_auth(client, session_factory):

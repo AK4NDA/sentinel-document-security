@@ -8,9 +8,10 @@ import pyotp
 import pytest
 from cryptography.exceptions import InvalidTag
 from fastapi import HTTPException
+from sqlalchemy import func, select
 
 from app.core.config import get_settings
-from app.models import ClassificationLevel, User, UserRole
+from app.models import ClassificationLevel, DocumentBlob, User, UserRole
 from app.security import encryption, passwords
 from app.security import totp as totp_security
 from app.services import audit, blob_store, documents, lockout, sessions
@@ -44,15 +45,33 @@ def test_encryption_tampered_blob_fails():
 # blob store (AC-6, AC-10)
 
 
-async def test_blob_store_roundtrip_and_dedup():
-    path1, digest1 = await blob_store.store(b"same content")
-    path2, digest2 = await blob_store.store(b"same content")
-    assert path1 == path2
-    assert digest1 == digest2
-    assert len(digest1) == 64
+async def test_blob_store_roundtrip_and_dedup(session_factory):
+    async with session_factory() as session:
+        digest1, ciphertext1 = await blob_store.seal(b"same content")
+        await blob_store.ensure(session, digest1, ciphertext1, "master", "1")
+        await session.commit()
 
-    loaded = await blob_store.load(path1)
-    assert loaded == b"same content"
+    async with session_factory() as session:
+        digest2, ciphertext2 = await blob_store.seal(b"same content")
+        assert digest1 == digest2
+        assert len(digest1) == 64
+        assert ciphertext1 != ciphertext2  # fresh nonce per seal
+
+        # second ensure of identical content reuses the single row
+        await blob_store.ensure(session, digest2, ciphertext2, "master", "1")
+        await session.commit()
+
+        count = (await session.execute(select(func.count()).select_from(DocumentBlob))).scalar_one()
+        assert count == 1
+
+        loaded = await blob_store.load(session, digest1)
+        assert loaded == b"same content"
+
+
+async def test_blob_store_load_missing_raises(session_factory):
+    async with session_factory() as session:
+        with pytest.raises(blob_store.BlobMissingError):
+            await blob_store.load(session, "0" * 64)
 
 
 # audit canonicalization (AC-14, AC-15)

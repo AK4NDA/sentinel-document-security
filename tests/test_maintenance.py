@@ -1,15 +1,14 @@
 """Maintenance and retention cleanup tests (spec 0012)."""
 
 import asyncio
-import os
-import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from test_api import make_user
 
 import app.cli as cli
@@ -21,6 +20,7 @@ from app.models import (
     AuditLog,
     ClassificationLevel,
     Document,
+    DocumentBlob,
     DocumentShare,
     DocumentVersion,
     MfaChallenge,
@@ -28,7 +28,6 @@ from app.models import (
 )
 from app.models import Session as UserSession
 from app.services import audit as audit_service
-from app.services import blob_store
 from app.services.maintenance import run_cleanup, scheduler_loop
 
 NOW = datetime.now(UTC)
@@ -38,8 +37,6 @@ RECENT = NOW - timedelta(days=1)
 
 def _settings(tmp_path: Path | None = None, **overrides) -> Settings:
     settings = Settings()
-    if tmp_path is not None:
-        settings.upload_dir = tmp_path
     for key, value in overrides.items():
         setattr(settings, key, value)
     return settings
@@ -83,14 +80,21 @@ async def _document(session_factory, owner_id) -> Document:
     return doc
 
 
-async def _version(session_factory, doc_id, owner_id, blob_path: str) -> DocumentVersion:
+async def _blob(session_factory, digest: str, created_at: datetime | None = None) -> DocumentBlob:
+    row = DocumentBlob(content_sha256=digest, ciphertext=b"ciphertext")
+    if created_at is not None:
+        row.created_at = created_at
+    await _add(session_factory, row)
+    return row
+
+
+async def _version(session_factory, doc_id, owner_id, digest: str) -> DocumentVersion:
     row = DocumentVersion(
         id=uuid.uuid4(),
         document_id=doc_id,
         version_number=1,
         classification=ClassificationLevel.UNCLASSIFIED,
-        content_sha256="0" * 64,
-        blob_path=blob_path,
+        content_sha256=digest,
         size_bytes=1,
         mime_type="text/plain",
         created_by=owner_id,
@@ -230,187 +234,69 @@ async def test_blob_collection_rules(session_factory, tmp_path):
     doc = await _document(session_factory, owner.id)
     settings = _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
 
-    def blob_file(rel: str, age_seconds: float) -> Path:
-        path = tmp_path / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"ciphertext")
-        stamp = (datetime.now(UTC) - timedelta(seconds=age_seconds)).timestamp()
-        os.utime(path, (stamp, stamp))
-        return path
-
-    referenced_rel = "aa/" + "a" * 64 + ".enc"
-    await _version(session_factory, doc.id, owner.id, referenced_rel)
-    blob_file(referenced_rel, 7200)
-
-    orphan_old = blob_file("bb/" + "b" * 64 + ".enc", 7200)
-    orphan_young = blob_file("cc/" + "c" * 64 + ".enc", 60)
-    tmp_old = blob_file("dd/" + "d" * 64 + ".enc.tmp", 7200)
-    tmp_young = blob_file("ee/" + "e" * 64 + ".enc.tmp", 60)
-
-    report = await run_cleanup(session_factory, settings)
-
-    assert report.stages["blobs"] == 2
-    assert not orphan_old.exists()
-    assert not tmp_old.exists()
-    assert orphan_young.exists()
-    assert tmp_young.exists()
-    assert (tmp_path / referenced_rel).exists()
-
-
-async def test_blob_stage_missing_upload_dir_is_empty(session_factory, tmp_path):
-    settings = _settings(tmp_path / "does-not-exist")
-    report = await run_cleanup(session_factory, settings)
-    assert report.stages["blobs"] == 0
-    assert "blobs" not in report.errors
-
-
-# AC-3, AC-9: only *.enc and *.enc.tmp names are candidates, at any depth
-async def test_blob_stage_ignores_non_blob_files(session_factory, tmp_path):
-    owner = await make_user(session_factory, "blob_edge_owner")
-    await _document(session_factory, owner.id)
-    settings = _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
-
-    def old_file(rel: str) -> Path:
-        path = tmp_path / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"data")
-        stamp = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
-        os.utime(path, (stamp, stamp))
-        return path
-
-    txt = old_file("aa/notes.txt")
-    bak = old_file("bb/blob.enc.bak")
-    tmp_named = old_file("cc/keep.tmp")
-    deep = old_file("dd/ee/ff/blob.enc")
+    referenced = "a" * 64
+    await _blob(session_factory, referenced, created_at=OLD)
+    await _version(session_factory, doc.id, owner.id, referenced)
+    await _blob(session_factory, "b" * 64, created_at=OLD)
+    await _blob(session_factory, "c" * 64, created_at=datetime.now(UTC))
 
     report = await run_cleanup(session_factory, settings)
 
     assert report.stages["blobs"] == 1
-    assert txt.exists() and bak.exists() and tmp_named.exists()
-    assert not deep.exists()
+    async with session_factory() as session:
+        remaining = set(
+            (await session.execute(select(DocumentBlob.content_sha256))).scalars().all()
+        )
+    assert remaining == {referenced, "c" * 64}
+
+
+# AC-3, AC-7: a blob becomes collectable once its document's versions cascade away
+async def test_blob_collectable_after_document_delete(session_factory, tmp_path):
+    owner = await make_user(session_factory, "blob_del_owner")
+    doc = await _document(session_factory, owner.id)
+    digest = "d" * 64
+    await _blob(session_factory, digest, created_at=OLD)
+    await _version(session_factory, doc.id, owner.id, digest)
+
+    async with session_factory() as session:
+        await session.execute(delete(Document).where(Document.id == doc.id))
+        await session.commit()
+
+    report = await run_cleanup(
+        session_factory, _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
+    )
+    assert report.stages["blobs"] == 1
+    assert await _count(session_factory, DocumentBlob) == 0
+
+
+# AC-7 invariant: the FK refuses to delete a referenced blob even outside cleanup
+async def test_referenced_blob_delete_blocked_by_fk(session_factory, tmp_path):
+    owner = await make_user(session_factory, "fk_owner")
+    doc = await _document(session_factory, owner.id)
+    digest = "1" * 64
+    await _blob(session_factory, digest, created_at=OLD)
+    await _version(session_factory, doc.id, owner.id, digest)
+
+    async with session_factory() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(delete(DocumentBlob).where(DocumentBlob.content_sha256 == digest))
+            await session.commit()
 
 
 # AC-3, AC-9, AC-10: a blob exactly at the min age boundary is collected
 async def test_blob_exactly_at_min_age_is_collected(session_factory, tmp_path):
-    settings = _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
-    path = tmp_path / "ab" / ("a" * 64 + ".enc")
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b"ct")
-    stamp = (datetime.now(UTC) - timedelta(seconds=3600)).timestamp()
-    os.utime(path, (stamp, stamp))
-
-    report = await run_cleanup(session_factory, settings)
+    digest = "e" * 64
+    await _blob(
+        session_factory,
+        digest,
+        created_at=datetime.now(UTC) - timedelta(seconds=3600),
+    )
+    report = await run_cleanup(
+        session_factory, _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
+    )
 
     assert report.stages["blobs"] == 1
-    assert not path.exists()
-
-
-# AC-3, AC-9: a blob claimed between scan and unlink survives (review TOCTOU)
-async def test_cleanup_skips_blob_referenced_mid_run(session_factory, tmp_path, monkeypatch):
-    owner = await make_user(session_factory, "toctou_owner")
-    doc = await _document(session_factory, owner.id)
-    settings = _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
-    rel = "ab/" + "a" * 64 + ".enc"
-    path = tmp_path / rel
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b"ct")
-    old = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
-    os.utime(path, (old, old))
-
-    loop = asyncio.get_running_loop()
-    committed = threading.Event()
-    real_scan = maintenance._orphan_blob_paths
-
-    def scan_then_reference(upload_dir, referenced, cutoff_ts):
-        doomed = real_scan(upload_dir, referenced, cutoff_ts)
-
-        async def insert_ref():
-            try:
-                async with session_factory() as session:
-                    session.add(
-                        DocumentVersion(
-                            id=uuid.uuid4(),
-                            document_id=doc.id,
-                            version_number=1,
-                            classification=ClassificationLevel.UNCLASSIFIED,
-                            content_sha256="0" * 64,
-                            blob_path=rel,
-                            size_bytes=1,
-                            mime_type="text/plain",
-                            created_by=owner.id,
-                        )
-                    )
-                    await session.commit()
-            finally:
-                committed.set()
-
-        loop.call_soon_threadsafe(lambda: asyncio.ensure_future(insert_ref()))
-        assert committed.wait(timeout=10)
-        return doomed
-
-    monkeypatch.setattr(maintenance, "_orphan_blob_paths", scan_then_reference)
-    report = await run_cleanup(session_factory, settings)
-
-    assert report.stages["blobs"] == 0
-    assert path.exists()
-
-
-# AC-3, AC-9: a blob whose mtime refreshes mid run (dedup claim) survives
-async def test_cleanup_skips_blob_refreshed_mid_run(session_factory, tmp_path, monkeypatch):
-    settings = _settings(tmp_path, maintenance_blob_min_age_seconds=3600)
-    rel = "cd/" + "c" * 64 + ".enc"
-    path = tmp_path / rel
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b"ct")
-    old = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
-    os.utime(path, (old, old))
-
-    real_scan = maintenance._orphan_blob_paths
-
-    def scan_then_refresh(upload_dir, referenced, cutoff_ts):
-        doomed = real_scan(upload_dir, referenced, cutoff_ts)
-        os.utime(path, None)
-        return doomed
-
-    monkeypatch.setattr(maintenance, "_orphan_blob_paths", scan_then_refresh)
-    report = await run_cleanup(session_factory, settings)
-
-    assert report.stages["blobs"] == 0
-    assert path.exists()
-
-
-# _unlink_if_stale outcome contract: True deleted, False too fresh, None gone
-def test_unlink_if_stale_outcomes(tmp_path):
-    cutoff = (datetime.now(UTC) - timedelta(hours=1)).timestamp()
-
-    old = tmp_path / "old.enc"
-    old.write_bytes(b"x")
-    past = cutoff - 10
-    os.utime(old, (past, past))
-    assert maintenance._unlink_if_stale(old, cutoff) is True
-    assert not old.exists()
-
-    fresh = tmp_path / "fresh.enc"
-    fresh.write_bytes(b"x")
-    assert maintenance._unlink_if_stale(fresh, cutoff) is False
-    assert fresh.exists()
-
-    assert maintenance._unlink_if_stale(tmp_path / "gone.enc", cutoff) is None
-
-
-# store dedup hit refreshes mtime so retention treats the blob as in use
-async def test_store_dedup_hit_refreshes_mtime(tmp_path, monkeypatch):
-    settings = _settings(tmp_path)
-    monkeypatch.setattr(blob_store, "get_settings", lambda: settings)
-
-    rel, _digest = await blob_store.store(b"same content")
-    path = tmp_path / rel
-    old = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
-    os.utime(path, (old, old))
-
-    await blob_store.store(b"same content")
-
-    assert path.stat().st_mtime > old
+    assert await _count(session_factory, DocumentBlob) == 0
 
 
 # AC-4: no stage ever deletes audit_log rows
@@ -432,11 +318,7 @@ async def test_dry_run_deletes_nothing_but_reports_counts(session_factory, tmp_p
     uid = user.id
     await _challenge(session_factory, uid, consumed_at=NOW)
     await _session_row(session_factory, uid, expires_at=NOW - timedelta(seconds=1))
-    orphan = tmp_path / "ff" / ("f" * 64 + ".enc")
-    orphan.parent.mkdir(parents=True)
-    orphan.write_bytes(b"ciphertext")
-    old = datetime.now(UTC).timestamp() - 7200
-    os.utime(orphan, (old, old))
+    await _blob(session_factory, "f" * 64, created_at=OLD)
 
     report = await run_cleanup(session_factory, _settings(tmp_path), dry_run=True)
 
@@ -446,7 +328,7 @@ async def test_dry_run_deletes_nothing_but_reports_counts(session_factory, tmp_p
     assert report.stages["blobs"] == 1
     assert await _count(session_factory, MfaChallenge) == 1
     assert await _count(session_factory, UserSession) == 1
-    assert orphan.exists()
+    assert await _count(session_factory, DocumentBlob) == 1
 
     entries = await _cleanup_entries(session_factory)
     assert len(entries) == 1

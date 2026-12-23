@@ -238,7 +238,7 @@ async def upload(
     filename = file.filename or "upload"
     if folder_id is not None:
         await _writable_folder(db, actor, folder_id, "document.upload")
-    blob_path, digest = await blob_store.store(content)
+    digest, ciphertext = await blob_store.seal(content)
     search_text = await text_extract.extract_search_text(mime, content)
     snapshot = audit.actor_kwargs(actor)
     owner_id = actor.id
@@ -248,12 +248,12 @@ async def upload(
         doc = Document(title=title, description=description, owner_id=owner_id, folder_id=folder_id)
         session.add(doc)
         await session.flush()
+        await blob_store.ensure(session, digest, ciphertext, KEY_ID, KEY_VERSION)
         version = DocumentVersion(
             document_id=doc.id,
             version_number=1,
             classification=clearance,
             content_sha256=digest,
-            blob_path=blob_path,
             size_bytes=len(content),
             mime_type=mime,
             key_id=KEY_ID,
@@ -438,8 +438,11 @@ async def read_content(db: AsyncSession, actor: User, doc_id: uuid.UUID) -> tupl
     doc_classification = int(version.classification)
     snapshot = audit.actor_kwargs(actor)
 
-    plaintext = await blob_store.load(version.blob_path)
-    if hashlib.sha256(plaintext).hexdigest() != version.content_sha256:
+    try:
+        plaintext = await blob_store.load(db, version.content_sha256)
+    except blob_store.BlobMissingError:
+        plaintext = None
+    if plaintext is None or hashlib.sha256(plaintext).hexdigest() != version.content_sha256:
         await audit.record_denial(
             db,
             action="document.download",
@@ -500,7 +503,7 @@ async def edit(
         await _audit_reject(db, "document.edit", actor, file, exc.status_code)
         raise
     filename = file.filename or "upload"
-    blob_path, digest = await blob_store.store(content)
+    digest, ciphertext = await blob_store.seal(content)
     search_text = await text_extract.extract_search_text(mime, content)
     snapshot = audit.actor_kwargs(actor)
     owner_id = actor.id
@@ -518,12 +521,12 @@ async def edit(
                 )
             )
         ).scalar_one()
+        await blob_store.ensure(session, digest, ciphertext, KEY_ID, KEY_VERSION)
         new_version = DocumentVersion(
             document_id=doc_id,
             version_number=(max_version or 0) + 1,
             classification=clearance,
             content_sha256=digest,
-            blob_path=blob_path,
             size_bytes=len(content),
             mime_type=mime,
             key_id=KEY_ID,
@@ -669,8 +672,11 @@ async def read_version_content(
         )
     snapshot = audit.actor_kwargs(actor)
 
-    plaintext = await blob_store.load(version.blob_path)
-    if hashlib.sha256(plaintext).hexdigest() != version.content_sha256:
+    try:
+        plaintext = await blob_store.load(db, version.content_sha256)
+    except blob_store.BlobMissingError:
+        plaintext = None
+    if plaintext is None or hashlib.sha256(plaintext).hexdigest() != version.content_sha256:
         await audit.record_denial(
             db,
             action=action,
@@ -757,7 +763,6 @@ async def restore(
         "id": source.id,
         "version_number": source.version_number,
         "content_sha256": source.content_sha256,
-        "blob_path": source.blob_path,
         "size_bytes": source.size_bytes,
         "mime_type": source.mime_type,
         "key_id": source.key_id,
@@ -766,7 +771,7 @@ async def restore(
     search_text = source.search_text
     if search_text is None:
         try:
-            plaintext = await blob_store.load(src["blob_path"])
+            plaintext = await blob_store.load(db, src["content_sha256"])
             search_text = await text_extract.extract_search_text(src["mime_type"], plaintext)
         except Exception:
             search_text = None
@@ -793,7 +798,6 @@ async def restore(
             version_number=(max_version or 0) + 1,
             classification=clearance,
             content_sha256=src["content_sha256"],
-            blob_path=src["blob_path"],
             size_bytes=src["size_bytes"],
             mime_type=src["mime_type"],
             key_id=src["key_id"],

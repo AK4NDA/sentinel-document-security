@@ -12,6 +12,7 @@ from app.models import (
     AuditLog,
     ClassificationLevel,
     Document,
+    DocumentBlob,
     DocumentVersion,
     UserRole,
 )
@@ -249,8 +250,12 @@ async def test_search_text_stored_encrypted_and_synced(client, session_factory):
             )
         ).scalar_one()
         assert version.search_text is not None
-        blob = get_settings().upload_dir / version.blob_path
-        assert b"encrypted body fox" not in blob.read_bytes()
+        blob_row = (
+            await session.execute(
+                select(DocumentBlob).where(DocumentBlob.content_sha256 == version.content_sha256)
+            )
+        ).scalar_one()
+        assert b"encrypted body fox" not in bytes(blob_row.ciphertext)
         plaintext = encryption.open_blob(version.search_text).decode()
         assert "encrypted body fox" in plaintext
         assert "fox" in plaintext

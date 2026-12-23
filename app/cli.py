@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import getpass
 import sys
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -13,6 +14,7 @@ from app.core.database import SessionLocal
 from app.models import ClassificationLevel, User, UserRole
 from app.security.passwords import hash_password_async
 from app.services import audit
+from app.services.blob_migrate import migrate_blobs
 from app.services.demo import SeedEnvRefused, seed_demo
 from app.services.maintenance import run_cleanup
 
@@ -95,6 +97,25 @@ async def _cleanup(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _migrate_blobs(args: argparse.Namespace) -> int:
+    try:
+        report = await migrate_blobs(SessionLocal, Path(args.upload_dir), dry_run=args.dry_run)
+    except Exception as exc:
+        print(f"migrate-blobs failed: {exc}", file=sys.stderr)
+        return 1
+    for digest, reason in report.errors.items():
+        print(f"  {digest}: {reason}", file=sys.stderr)
+    print("dry run" if report.dry_run else "migrate-blobs", "complete")
+    print(f"  files seen: {report.files_seen}")
+    print(f"  verified: {report.verified}")
+    print(f"  rows inserted: {report.rows_inserted}")
+    print(f"  failed: {report.failed}")
+    print(f"  files deleted: {report.files_deleted}")
+    if report.fk_validated:
+        print("  foreign key validated")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -106,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("seed-demo", help="seed the fixed demo cast (dev only)")
     cleanup = sub.add_parser("cleanup", help="run retention cleanup once")
     cleanup.add_argument("--dry-run", action="store_true")
+    migrate = sub.add_parser("migrate-blobs", help="move legacy upload files into document_blobs")
+    migrate.add_argument("--upload-dir", required=True)
+    migrate.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "create-admin":
         return asyncio.run(_create_admin(args))
@@ -113,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_seed_demo(args))
     if args.command == "cleanup":
         return asyncio.run(_cleanup(args))
+    if args.command == "migrate-blobs":
+        return asyncio.run(_migrate_blobs(args))
     return 2
 
 

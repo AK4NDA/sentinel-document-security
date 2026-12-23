@@ -4,16 +4,16 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import structlog
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.models import (
     Alert,
+    DocumentBlob,
     DocumentShare,
     DocumentVersion,
     MfaChallenge,
@@ -109,46 +109,11 @@ async def _cleanup_alerts(
     return await _delete_matching(session_factory, Alert, where, dry_run)
 
 
-def _orphan_blob_paths(upload_dir: Path, referenced: set[str], cutoff_ts: float) -> list[Path]:
-    """Unreferenced *.enc / *.enc.tmp files at or beyond the min age."""
-    if not upload_dir.is_dir():
-        return []
-    doomed: list[Path] = []
-    for pattern in ("*.enc", "*.enc.tmp"):
-        for path in upload_dir.rglob(pattern):
-            if not path.is_file():
-                continue
-            if path.relative_to(upload_dir).as_posix() in referenced:
-                continue
-            try:
-                if path.stat().st_mtime <= cutoff_ts:
-                    doomed.append(path)
-            except OSError:
-                continue
-    return doomed
-
-
-async def _blob_still_referenced(session: AsyncSession, blob_path: str) -> bool:
-    stmt = select(DocumentVersion.id).where(DocumentVersion.blob_path == blob_path).limit(1)
-    return (await session.execute(stmt)).scalar_one_or_none() is not None
-
-
-def _unlink_if_stale(path: Path, cutoff_ts: float) -> bool | None:
-    """Unlink path if still older than cutoff.
-
-    Returns True when this call deleted the file, False when it is too fresh,
-    None when it was already gone. Runs in a worker thread.
-    """
-    try:
-        if path.stat().st_mtime > cutoff_ts:
-            return False
-    except FileNotFoundError:
-        return None
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return None
-    return True
+def _unreferenced_blob_where(now: datetime, settings: Settings):
+    """Blobs past the min age with zero referencing document_versions rows."""
+    cutoff = now - timedelta(seconds=settings.maintenance_blob_min_age_seconds)
+    referenced = exists().where(DocumentVersion.content_sha256 == DocumentBlob.content_sha256)
+    return (DocumentBlob.created_at <= cutoff) & ~referenced
 
 
 async def _cleanup_blobs(
@@ -157,29 +122,8 @@ async def _cleanup_blobs(
     now: datetime,
     dry_run: bool,
 ) -> int:
-    upload_dir = Path(settings.upload_dir)
-    cutoff_ts = now.timestamp() - settings.maintenance_blob_min_age_seconds
-    async with session_factory() as session:
-        referenced = set(
-            (await session.execute(select(DocumentVersion.blob_path).distinct())).scalars().all()
-        )
-    doomed = await asyncio.to_thread(_orphan_blob_paths, upload_dir, referenced, cutoff_ts)
-    if dry_run:
-        return len(doomed)
-    deleted = 0
-    for path in doomed:
-        rel = path.relative_to(upload_dir).as_posix()
-        async with session_factory() as session:
-            if await _blob_still_referenced(session, rel):
-                continue
-        try:
-            removed = await asyncio.to_thread(_unlink_if_stale, path, cutoff_ts)
-        except OSError as exc:
-            logger.warning("maintenance blob unlink failed", path=str(path), error=str(exc))
-            continue
-        if removed:
-            deleted += 1
-    return deleted
+    where = _unreferenced_blob_where(now, settings)
+    return await _delete_matching(session_factory, DocumentBlob, where, dry_run)
 
 
 def _stages() -> list[tuple[str, StageFn]]:

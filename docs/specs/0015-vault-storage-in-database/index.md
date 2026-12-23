@@ -1,7 +1,7 @@
 # 0015. Vault storage in database
 
 **Date**: 2026-12-20
-**Status**: Proposed
+**Status**: Accepted
 
 ## Summary
 

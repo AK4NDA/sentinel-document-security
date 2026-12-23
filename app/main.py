@@ -26,7 +26,6 @@ from app.services import maintenance
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(settings.log_level)
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
     maintenance_task = None
     if settings.maintenance_interval_seconds > 0:
         maintenance_task = asyncio.create_task(maintenance.scheduler_loop(SessionLocal, settings))

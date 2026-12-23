@@ -25,7 +25,7 @@ COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
 
-RUN mkdir -p /app/data/uploads && chown -R app:app /app
+RUN mkdir -p /app/data && chown -R app:app /app
 
 USER app
 EXPOSE 8000
