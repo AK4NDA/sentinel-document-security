@@ -37,8 +37,9 @@ class DocumentVersion(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer)
     classification: Mapped[ClassificationLevel] = mapped_column(Integer)
-    content_sha256: Mapped[str] = mapped_column(String(64))
-    blob_path: Mapped[str] = mapped_column(String(1024))
+    content_sha256: Mapped[str] = mapped_column(
+        ForeignKey("document_blobs.content_sha256"), index=True
+    )
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     mime_type: Mapped[str] = mapped_column(String(128))
     key_id: Mapped[str | None] = mapped_column(String(64))

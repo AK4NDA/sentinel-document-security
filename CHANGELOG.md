@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `GET /v1/documents` accepts `folder_id` as a uuid filter or the literal `none` for unfiled documents; responses carry `folder_id` (null when unfiled) and never `folder_name`, and share responses never include folder identity.
   - Every folder and filing action lands in the hash chained audit log inside the business transaction: `folder.create`, `folder.update`, `folder.delete`, `folder.list`, `folder.read`, `folder.access` (clearance gated contents), `folder.documents` (allowed listings), `document.move` (file, move, unfile with from and to ids), plus audited denials for foreign or above clearance folders and non empty deletes (409, counted across all classifications with the FK as the race backstop).
 
+### Changed
+
+- Vault storage moved into the database (spec `0015-vault-storage-in-database`): encrypted document bytes now live in a new `document_blobs` table keyed by the plaintext SHA-256 instead of AES-GCM files under `UPLOAD_DIR`, so the vault has no filesystem dependency. `document_versions.blob_path` is dropped, `content_sha256` becomes a foreign key into `document_blobs` (added `NOT VALID` on Postgres so existing rows are not scanned at upgrade time), and content hash dedup is preserved: identical plaintext still maps to exactly one blob row shared by every matching version, including versions created by restore.
+- New `python -m app migrate-blobs --upload-dir PATH [--dry-run]` command moves legacy `*.enc` files into `document_blobs`: each file is decrypted and rehashed against its referencing `document_versions.content_sha256` before its row commits, source files are deleted only after the row lands, failures are counted per file with a reason and left on disk, reruns are idempotent, dry runs perform all verification without writing rows, deleting files, or auditing, and every run appends one `maintenance.blob_migrate` audit entry. When nothing failed the command validates the previously `NOT VALID` foreign key on Postgres.
+- Maintenance blob collection now deletes `document_blobs` rows with zero referencing versions past `MAINTENANCE_BLOB_MIN_AGE_SECONDS` in a single guarded statement, replacing the filesystem sweep; a missing blob row surfaces the same audited `integrity_mismatch` 500 as a post decrypt hash mismatch.
+- `UPLOAD_DIR` is removed from settings, `.env.example`, `docker-compose.yml`, the Dockerfile, and the app lifespan; deployments must run `alembic upgrade head` and then `migrate-blobs` against the old upload directory.
+
 ### Fixed
 
 - Argon2id password hashing and verification no longer run synchronously on the event loop; both go through `asyncio.to_thread`.

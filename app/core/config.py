@@ -1,7 +1,6 @@
 import base64
 import binascii
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
@@ -20,7 +19,6 @@ class Settings(BaseSettings):
     master_key: SecretStr
     session_cookie_name: str = "session"
     session_ttl_seconds: int = Field(default=8 * 60 * 60, gt=0)
-    upload_dir: Path = Path("data/uploads")
     cors_origins: str = ""
     log_level: str = "INFO"
     rate_limit_enabled: bool = True

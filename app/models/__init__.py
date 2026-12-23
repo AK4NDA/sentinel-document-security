@@ -4,6 +4,7 @@ from app.models.alert import Alert
 from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.document import Document
+from app.models.document_blob import DocumentBlob
 from app.models.document_share import DocumentShare
 from app.models.document_version import DocumentVersion
 from app.models.enums import ClassificationLevel, UserRole
@@ -18,6 +19,7 @@ __all__ = [
     "Base",
     "ClassificationLevel",
     "Document",
+    "DocumentBlob",
     "DocumentShare",
     "DocumentVersion",
     "Folder",

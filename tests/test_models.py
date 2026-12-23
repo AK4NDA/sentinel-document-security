@@ -17,6 +17,7 @@ from app.models import (
     Base,
     ClassificationLevel,
     Document,
+    DocumentBlob,
     DocumentShare,
     DocumentVersion,
     User,
@@ -58,6 +59,13 @@ async def make_user(session: AsyncSession, username: str = "alice", **overrides)
     return user
 
 
+async def make_blob(session: AsyncSession, digest: str) -> DocumentBlob:
+    blob = DocumentBlob(content_sha256=digest, ciphertext=b"ciphertext")
+    session.add(blob)
+    await session.flush()
+    return blob
+
+
 async def make_document(
     session: AsyncSession,
     owner: User,
@@ -66,12 +74,12 @@ async def make_document(
     doc = Document(title="Test doc", owner_id=owner.id)
     session.add(doc)
     await session.flush()
+    await make_blob(session, "a" * 64)
     version = DocumentVersion(
         document_id=doc.id,
         version_number=1,
         classification=classification,
         content_sha256="a" * 64,
-        blob_path="ab/cd.blob",
         size_bytes=10,
         mime_type="text/plain",
         created_by=owner.id,
@@ -142,6 +150,7 @@ async def test_unique_version_number_per_document(sessionmaker):
         doc = await make_document(session, owner)
         await session.commit()
         with pytest.raises(IntegrityError):
+            await make_blob(session, "b" * 64)
             async with session.begin_nested():
                 session.add(
                     DocumentVersion(
@@ -149,7 +158,6 @@ async def test_unique_version_number_per_document(sessionmaker):
                         version_number=1,
                         classification=ClassificationLevel.CONFIDENTIAL,
                         content_sha256="b" * 64,
-                        blob_path="ab/ef.blob",
                         size_bytes=5,
                         mime_type="text/plain",
                         created_by=owner.id,
@@ -179,6 +187,7 @@ async def test_classification_check_constraint(sessionmaker):
         doc = Document(title="Bad", owner_id=owner.id)
         session.add(doc)
         await session.flush()
+        await make_blob(session, "c" * 64)
         for bad_value in (0, 6):
             with pytest.raises(IntegrityError):
                 async with session.begin_nested():
@@ -188,7 +197,6 @@ async def test_classification_check_constraint(sessionmaker):
                             version_number=bad_value,
                             classification=bad_value,
                             content_sha256="c" * 64,
-                            blob_path="ab/x.blob",
                             size_bytes=1,
                             mime_type="text/plain",
                             created_by=owner.id,
@@ -429,13 +437,13 @@ async def test_version_creator_restrict_blocks_user_delete(sessionmaker):
         doc = Document(title="Someone elses doc", owner_id=owner.id)
         session.add(doc)
         await session.flush()
+        await make_blob(session, "f" * 64)
         session.add(
             DocumentVersion(
                 document_id=doc.id,
                 version_number=1,
                 classification=ClassificationLevel.SECRET,
                 content_sha256="f" * 64,
-                blob_path="ab/cd.blob",
                 size_bytes=10,
                 mime_type="text/plain",
                 created_by=author.id,
@@ -589,6 +597,7 @@ async def test_required_indexes_exist(sessionmaker):
         "document_versions": {
             "ix_document_versions_document_id",
             "ix_document_versions_created_by",
+            "ix_document_versions_content_sha256",
         },
         "document_shares": {
             "ix_document_shares_document_id",
@@ -638,6 +647,7 @@ def test_migration_upgrade_downgrade_round_trip(tmp_path):
         "sessions",
         "documents",
         "document_versions",
+        "document_blobs",
         "document_shares",
         "audit_log",
         "alerts",

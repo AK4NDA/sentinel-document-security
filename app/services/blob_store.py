@@ -1,53 +1,70 @@
-"""Content addressed encrypted blob storage under UPLOAD_DIR (spec 0001)."""
+"""Content addressed encrypted blob storage in document_blobs (spec 0015)."""
 
 import asyncio
 import hashlib
-import os
-from pathlib import Path
 
-from app.core.config import get_settings
+from sqlalchemy import insert, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import DocumentBlob
 from app.security import encryption
 
 
-def blob_path_for(plaintext_sha256: str) -> Path:
-    return get_settings().upload_dir / plaintext_sha256[:2] / f"{plaintext_sha256}.enc"
+class BlobMissingError(Exception):
+    """No document_blobs row exists for the requested content hash."""
 
 
 def _digest(plaintext: bytes) -> str:
     return hashlib.sha256(plaintext).hexdigest()
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
-
-
-def _claim_existing(path: Path) -> bool:
-    """Refresh mtime on an existing blob so retention sees it as in use."""
-    try:
-        os.utime(path, None)
-    except OSError:
-        return False
-    return True
-
-
-async def store(plaintext: bytes) -> tuple[str, str]:
-    """Encrypt and persist; returns (relative blob_path, plaintext sha256)."""
+async def seal(plaintext: bytes) -> tuple[str, bytes]:
+    """Hash and encrypt plaintext off the event loop; returns (sha256, ciphertext)."""
     digest = await asyncio.to_thread(_digest, plaintext)
-    path = blob_path_for(digest)
-    if await asyncio.to_thread(_claim_existing, path):
-        relative = path.relative_to(get_settings().upload_dir).as_posix()
-        return relative, digest
-    path.parent.mkdir(parents=True, exist_ok=True)
     ciphertext = await asyncio.to_thread(encryption.seal, plaintext)
-    await asyncio.to_thread(_write_atomic, path, ciphertext)
-    relative = path.relative_to(get_settings().upload_dir).as_posix()
-    return relative, digest
+    return digest, ciphertext
 
 
-async def load(relative_path: str) -> bytes:
-    """Read and decrypt a blob, returning plaintext."""
-    path = get_settings().upload_dir / relative_path
-    ciphertext = await asyncio.to_thread(path.read_bytes)
+async def ensure(
+    session: AsyncSession,
+    digest: str,
+    ciphertext: bytes,
+    key_id: str | None,
+    key_version: str | None,
+) -> None:
+    """Insert the blob row inside the caller's transaction, reusing on conflict.
+
+    Identical plaintext maps to exactly one row (the PK enforces it). A
+    concurrent insert of the same content surfaces as an IntegrityError at the
+    savepoint; the savepoint rolls back and the committed row is kept. A Core
+    insert is used so no pending ORM object survives the failed flush.
+    """
+    try:
+        async with session.begin_nested():
+            await session.execute(
+                insert(DocumentBlob).values(
+                    content_sha256=digest,
+                    ciphertext=ciphertext,
+                    key_id=key_id,
+                    key_version=key_version,
+                )
+            )
+    except IntegrityError:
+        existing = await session.execute(
+            select(DocumentBlob.content_sha256).where(DocumentBlob.content_sha256 == digest)
+        )
+        if existing.scalar_one_or_none() is None:
+            raise
+
+
+async def load(session: AsyncSession, digest: str) -> bytes:
+    """Fetch ciphertext for digest and decrypt it off the event loop."""
+    ciphertext = (
+        await session.execute(
+            select(DocumentBlob.ciphertext).where(DocumentBlob.content_sha256 == digest)
+        )
+    ).scalar_one_or_none()
+    if ciphertext is None:
+        raise BlobMissingError(digest)
     return await asyncio.to_thread(encryption.open_blob, ciphertext)
