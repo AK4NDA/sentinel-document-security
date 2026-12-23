@@ -56,7 +56,7 @@ Stored in `docs/specs/NNNN-title/`. Feature scope lives in `docs/scope/scope.md`
 - Async discipline: no blocking calls on the event loop; Argon2 and AES-GCM on large files go through `anyio.to_thread`. Ruff `ASYNC*` rules enforce this.
 - Portability: migrations and queries use portable types only (`JSON` not `JSONB`); SQLite tests must match Postgres behavior.
 - Secrets: `MASTER_KEY` is a base64 32 byte `SecretStr` from env; never in repo, DB, logs, or audit details. Store only hashes of tokens (sessions, MFA challenges, step up grants).
-- Uploads: validate size first (25 MB cap, chunked), then MIME allowlist, encrypt AES-GCM, store content addressed under `UPLOAD_DIR`.
+- Uploads: validate size first (25 MB cap, chunked), then MIME allowlist, encrypt AES-GCM, store ciphertext in the `document_blobs` table keyed by SHA-256 (spec 0015).
 - Sessions are opaque tokens stored as SHA-256 hashes with sliding expiry, revocation, and per request user re-reads so disable and privilege changes apply immediately.
 
 ## Agent skills

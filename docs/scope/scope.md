@@ -375,6 +375,10 @@ Out of scope for the current build pass, kept so the plan stays honest.
 - **OCR for image uploads**: image content stays searchable by title and description only · from spec 0008 · needs a decision
 - **Search snippets**: result previews or relevance ordering if users ask for them · from spec 0008 · needs a decision
 - **Share levels and group sharing**: a real enum or check constraint if share edit levels arrive, group or role based grants as a separate decision, and alerts on owner grants above clearance · from spec 0009 · needs a decision
+- **Tamper alert on verify failure**: raise an alert when audit chain verification returns `valid=false`; auditor verify actions are currently excluded from alerting · from spec 0006 · needs a decision
+- **Folder event alerts**: alert rules for `folder.access` denials and bulk folder relevel events once alert coverage is revisited · from spec 0014 · needs a decision
+- **Step up grant hygiene**: purge expired `step_up_grants` rows in the maintenance loop; they are inert but accumulate · from spec 0017 · needs a decision
+- **Step up denial alerts**: feed repeated `auth.step_up` denials into the alerts classifier; today they audit and count toward lockout but raise no alert · from spec 0017 · needs a decision
 
 ## Legend
 
