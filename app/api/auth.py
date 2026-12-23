@@ -15,11 +15,14 @@ from app.schemas.auth import (
     MfaEnrollStartResponse,
     MfaRequiredResponse,
     MfaVerifyRequest,
+    StepUpConfirmRequest,
+    StepUpGrantResponse,
     UserProfile,
 )
 from app.services import audit
 from app.services import auth as auth_service
 from app.services import mfa as mfa_service
+from app.services import step_up as step_up_service
 
 
 async def _deny_already_enrolled(db: AsyncSession, user: User) -> None:
@@ -141,6 +144,30 @@ async def mfa_enroll_confirm(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid code")
     await db.refresh(auth.user)
     return auth.user
+
+
+@router.post("/step-up/confirm", response_model=StepUpGrantResponse)
+@limiter.limit(_auth_limit)
+async def step_up_confirm(
+    body: StepUpConfirmRequest,
+    request: Request,
+    auth: CurrentAuth,
+    db: AsyncSession = Depends(get_db),
+):
+    result = await step_up_service.confirm(
+        db,
+        actor=auth.user,
+        challenge_token=body.challenge_token,
+        code=body.code,
+    )
+    if result.outcome == "locked":
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"reason": "locked", "retry_after_seconds": result.retry_after},
+        )
+    if result.outcome != "ok" or result.grant_token is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid credentials")
+    return StepUpGrantResponse(grant_token=result.grant_token, expires_in=result.expires_in)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

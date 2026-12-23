@@ -12,6 +12,7 @@ from test_api import (
     login,
     make_admin,
     make_user,
+    step_up,
     upload_doc,
 )
 from test_audit import make_auditor
@@ -93,12 +94,17 @@ async def test_top_secret_reads_raise_sensitive_read(client, session_factory):
     await owner.aclose()
 
     await auth_client(client, "ts_reader")
-    assert (await client.get(f"/v1/documents/{doc_id}/content")).status_code == 200
+    grant = await step_up(client, "ts_reader", doc_id)
+    headers = {"X-Step-Up-Grant": grant}
+    assert (await client.get(f"/v1/documents/{doc_id}/content", headers=headers)).status_code == 200
     versions = await client.get(f"/v1/documents/{doc_id}/versions")
     assert versions.status_code == 200, versions.text
     old_version = next(v for v in versions.json()["versions"] if not v["is_current"])
     assert (
-        await client.get(f"/v1/documents/{doc_id}/versions/{old_version['version_number']}/content")
+        await client.get(
+            f"/v1/documents/{doc_id}/versions/{old_version['version_number']}/content",
+            headers=headers,
+        )
     ).status_code == 200
 
     alerts = await alert_rows(session_factory)
@@ -128,7 +134,10 @@ async def test_share_granted_top_secret_read_alerts(client, session_factory):
     await owner.aclose()
 
     await auth_client(client, "sh_grantee")
-    assert (await client.get(f"/v1/documents/{doc_id}/content")).status_code == 200
+    grant = await step_up(client, "sh_grantee", doc_id)
+    assert (
+        await client.get(f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant})
+    ).status_code == 200
 
     alerts = await alert_rows(session_factory)
     sensitive = [a for a in alerts if a.alert_type == "sensitive_read"]
@@ -147,8 +156,12 @@ async def test_non_top_secret_download_raises_no_alert(client, session_factory):
     assert uploaded.status_code == 201
     doc_id = uploaded.json()["id"]
 
-    assert (await client.get(f"/v1/documents/{doc_id}/content")).status_code == 200
-    assert await alert_rows(session_factory) == []
+    grant = await step_up(client, "plain_owner", doc_id)
+    assert (
+        await client.get(f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant})
+    ).status_code == 200
+    alerts = await alert_rows(session_factory)
+    assert [a.alert_type for a in alerts] == ["denied_access"]
 
 
 # AC-3: allowed admin mutations raise privilege_change; denials raise denied_access
@@ -583,7 +596,13 @@ async def test_hourly_cap_is_per_alert_type(client, session_factory):
             await actor.patch(f"/v1/users/{uuid.uuid4()}", json={"clearance": 1})
         ).status_code == 403
         # sensitive_read is a different type and must still alert
-        assert (await actor.get(f"/v1/documents/{doc_id}/content")).status_code == 200
+        grant = await step_up(actor, "captype_user", doc_id)
+        assert (
+            await actor.get(
+                f"/v1/documents/{doc_id}/content",
+                headers={"X-Step-Up-Grant": grant},
+            )
+        ).status_code == 200
         await actor.aclose()
 
         alerts = await alert_rows(session_factory)

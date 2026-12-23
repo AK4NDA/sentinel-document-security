@@ -13,6 +13,7 @@ from test_api import (
     edit_doc,
     make_admin,
     make_user,
+    step_up,
     upload_doc,
 )
 
@@ -67,7 +68,10 @@ async def test_grant_then_grantee_reads_with_via_share_audit(client, session_fac
     assert meta.status_code == 200, meta.text
     assert meta.json()["title"] == "My Doc"
 
-    content = await grantee_client.get(f"/v1/documents/{doc_id}/content")
+    grant = await step_up(grantee_client, "grantee1", doc_id)
+    content = await grantee_client.get(
+        f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant}
+    )
     assert content.status_code == 200
     assert content.content == b"shared secret"
 
@@ -261,7 +265,11 @@ async def test_shared_document_versions_fully_readable(client, session_factory):
 
     v1 = await grantee_client.get(f"/v1/documents/{doc_id}/versions/1/content")
     assert v1.status_code == 200 and v1.content == b"low version"
-    v2 = await grantee_client.get(f"/v1/documents/{doc_id}/versions/2/content")
+    grant = await step_up(grantee_client, "vgrantee", doc_id, 2)
+    v2 = await grantee_client.get(
+        f"/v1/documents/{doc_id}/versions/2/content",
+        headers={"X-Step-Up-Grant": grant},
+    )
     assert v2.status_code == 200 and v2.content == b"high version"
 
     rows = await audit_rows(session_factory)
@@ -313,7 +321,10 @@ async def test_share_is_read_only(client, session_factory):
     # The document is untouched.
     meta = await grantee_client.get(f"/v1/documents/{doc_id}")
     assert meta.status_code == 200
-    content = await grantee_client.get(f"/v1/documents/{doc_id}/content")
+    grant = await step_up(grantee_client, "grantee7", doc_id)
+    content = await grantee_client.get(
+        f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant}
+    )
     assert content.content == b"secret contents"
 
     await owner_client.aclose()

@@ -11,10 +11,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models import Document, DocumentShare, DocumentVersion, Folder, User
+from app.models import (
+    ClassificationLevel,
+    Document,
+    DocumentShare,
+    DocumentVersion,
+    Folder,
+    User,
+)
 from app.schemas.documents import DocumentMeta, VersionListResponse, VersionMeta
 from app.security.encryption import KEY_ID, KEY_VERSION
-from app.services import audit, blob_store, text_extract
+from app.services import audit, blob_store, step_up, text_extract
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
@@ -430,12 +437,28 @@ def _download_filename(title: str, mime_type: str) -> str:
     return safe + _MIME_EXTENSIONS.get(mime_type, "")
 
 
-async def read_content(db: AsyncSession, actor: User, doc_id: uuid.UUID) -> tuple[bytes, str, str]:
+async def read_content(
+    db: AsyncSession,
+    actor: User,
+    doc_id: uuid.UUID,
+    *,
+    grant_token: str | None = None,
+) -> tuple[bytes, str, str]:
     """Returns (plaintext, filename, mime_type)."""
     doc, _ = await _readable_document(db, actor, doc_id, "document.download")
     version = doc.current_version
     assert version is not None
     doc_classification = int(version.classification)
+    if doc_classification >= int(ClassificationLevel.SECRET):
+        grant_state = await step_up.grant_status(db, actor, grant_token)
+        if grant_state != "valid":
+            await step_up.deny_with_challenge(
+                db,
+                actor,
+                action="document.download",
+                doc_id=doc_id,
+                grant_state=grant_state,
+            )
     snapshot = audit.actor_kwargs(actor)
 
     try:
@@ -641,7 +664,12 @@ async def list_versions(db: AsyncSession, actor: User, doc_id: uuid.UUID) -> Ver
 
 
 async def read_version_content(
-    db: AsyncSession, actor: User, doc_id: uuid.UUID, version_number: int
+    db: AsyncSession,
+    actor: User,
+    doc_id: uuid.UUID,
+    version_number: int,
+    *,
+    grant_token: str | None = None,
 ) -> tuple[bytes, str, str]:
     """Returns (plaintext, filename, mime_type) for one historical version."""
     action = "document.version_download"
@@ -670,6 +698,17 @@ async def read_version_content(
             doc=doc,
             details={"version_number": version_number},
         )
+    if version_classification >= int(ClassificationLevel.SECRET):
+        grant_state = await step_up.grant_status(db, actor, grant_token)
+        if grant_state != "valid":
+            await step_up.deny_with_challenge(
+                db,
+                actor,
+                action=action,
+                doc_id=doc_id,
+                grant_state=grant_state,
+                details={"version_number": version_number},
+            )
     snapshot = audit.actor_kwargs(actor)
 
     try:

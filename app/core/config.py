@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     rate_limit_user_lookup: str = "30/minute"
     totp_issuer: str = "Sentinel"
     mfa_challenge_ttl_seconds: int = Field(default=300, gt=0)
+    step_up_ttl_seconds: int = Field(default=300, gt=0)
     totp_skew_steps: int = Field(default=1, ge=0)
     login_max_attempts: int = Field(default=5, gt=0)
     login_lockout_seconds: int = Field(default=900, gt=0)

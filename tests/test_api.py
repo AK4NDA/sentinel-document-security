@@ -98,6 +98,38 @@ async def auth_client(client: AsyncClient, username: str, **kwargs) -> AsyncClie
     return client
 
 
+async def step_up(
+    client: AsyncClient, username: str, doc_id: str, version_number: int | None = None
+) -> str:
+    """Run the step up challenge/confirm dance on a gated download.
+
+    Returns the grant token for the X-Step-Up-Grant header. The confirm code
+    is minted one TOTP step ahead so it is always fresher than the counter
+    the login verify consumed (same window codes are replay rejected).
+    """
+    import conftest
+
+    url = (
+        f"/v1/documents/{doc_id}/versions/{version_number}/content"
+        if version_number is not None
+        else f"/v1/documents/{doc_id}/content"
+    )
+    denied = await client.get(url)
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["detail"]["reason"] == "step_up_required"
+    challenge = denied.json()["detail"]["challenge_token"]
+    async with conftest.SESSION_FACTORY() as session:
+        user = (await session.execute(select(User).where(User.username == username))).scalar_one()
+        secret = totp_security.open_secret(user.totp_secret_encrypted)
+    code = pyotp.TOTP(secret).at(for_time=datetime.now(UTC) + timedelta(seconds=30))
+    confirm = await client.post(
+        "/v1/auth/step-up/confirm",
+        json={"challenge_token": challenge, "code": code},
+    )
+    assert confirm.status_code == 200, confirm.text
+    return confirm.json()["grant_token"]
+
+
 async def audit_rows(session_factory) -> list[AuditLog]:
     async with session_factory() as session:
         result = await session.execute(select(AuditLog).order_by(AuditLog.seq))
@@ -754,7 +786,11 @@ async def test_clearance_change_takes_effect_next_request(client, session_factor
     upload = await upload_doc(target_client, content=b"secret plans")
     assert upload.status_code == 201, upload.text
     doc_id = upload.json()["id"]
-    assert (await target_client.get(f"/v1/documents/{doc_id}/content")).status_code == 200
+    grant = await step_up(target_client, "target15", doc_id)
+    headers = {"X-Step-Up-Grant": grant}
+    assert (
+        await target_client.get(f"/v1/documents/{doc_id}/content", headers=headers)
+    ).status_code == 200
 
     patch = await client.patch(f"/v1/users/{target.id}", json={"clearance": 1})
     assert patch.status_code == 200, patch.text
@@ -1060,7 +1096,10 @@ async def test_read_meta_and_content_roundtrip(client, session_factory):
     assert meta.status_code == 200
     assert meta.json()["classification"] == 4
 
-    content = await client.get(f"/v1/documents/{doc_id}/content")
+    grant = await step_up(client, "reader1", doc_id)
+    content = await client.get(
+        f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant}
+    )
     assert content.status_code == 200
     assert content.content == b"roundtrip bytes"
     assert "attachment" in content.headers["content-disposition"]
@@ -1107,7 +1146,10 @@ async def test_edit_creates_new_version_and_updates_meta(client, session_factory
     assert edit.json()["title"] == "Renamed"
     assert edit.json()["classification"] == 4
 
-    content = await client.get(f"/v1/documents/{doc_id}/content")
+    grant = await step_up(client, "editor1", doc_id)
+    content = await client.get(
+        f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant}
+    )
     assert content.content == b"v2 contents"
 
     async with session_factory() as session:
@@ -1467,7 +1509,11 @@ async def test_version_content_roundtrip_and_audit(client, session_factory):
     doc_id = upload.json()["id"]
     await edit_doc(client, doc_id, b"second version")
 
-    response = await client.get(f"/v1/documents/{doc_id}/versions/1/content")
+    grant = await step_up(client, "vowner4", doc_id, 1)
+    response = await client.get(
+        f"/v1/documents/{doc_id}/versions/1/content",
+        headers={"X-Step-Up-Grant": grant},
+    )
 
     assert response.status_code == 200, response.text
     assert response.content == b"first version"
@@ -1475,9 +1521,10 @@ async def test_version_content_roundtrip_and_audit(client, session_factory):
     assert response.headers["content-disposition"].endswith('.txt"')
 
     rows = await audit_rows(session_factory)
-    dl_rows = [r for r in rows if r.action == "document.version_download"]
+    dl_rows = [
+        r for r in rows if r.action == "document.version_download" and r.outcome == "allowed"
+    ]
     assert len(dl_rows) == 1
-    assert dl_rows[0].outcome == "allowed"
     assert dl_rows[0].details["version_number"] == 1
 
 
@@ -1533,7 +1580,10 @@ async def test_restore_appends_version_and_preserves_history(client, session_fac
     assert restore.status_code == 201, restore.text
     assert restore.json()["classification"] == 4
 
-    content = await client.get(f"/v1/documents/{doc_id}/content")
+    grant = await step_up(client, "vowner7", doc_id)
+    content = await client.get(
+        f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": grant}
+    )
     assert content.content == b"alpha"
 
     async with session_factory() as session:
@@ -1571,7 +1621,10 @@ async def test_restore_appends_version_and_preserves_history(client, session_fac
 
     # Prior versions still downloadable after restore.
     for n, expected in ((1, b"alpha"), (2, b"beta"), (3, b"gamma"), (4, b"alpha")):
-        dl = await client.get(f"/v1/documents/{doc_id}/versions/{n}/content")
+        dl = await client.get(
+            f"/v1/documents/{doc_id}/versions/{n}/content",
+            headers={"X-Step-Up-Grant": grant},
+        )
         assert dl.status_code == 200
         assert dl.content == expected
 
@@ -1780,7 +1833,11 @@ async def test_version_content_readable_by_cleared_non_owner(client, session_fac
     assert listing.status_code == 200
     assert listing.json()["versions"][0]["created_by"] == "vowner14"
 
-    content = await client.get(f"/v1/documents/{doc_id}/versions/1/content")
+    grant = await step_up(client, "vreader", doc_id, 1)
+    content = await client.get(
+        f"/v1/documents/{doc_id}/versions/1/content",
+        headers={"X-Step-Up-Grant": grant},
+    )
     assert content.status_code == 200
     assert content.content == b"owner v1"
 

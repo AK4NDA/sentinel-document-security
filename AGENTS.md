@@ -55,7 +55,7 @@ Stored in `docs/specs/NNNN-title/`. Feature scope lives in `docs/scope/scope.md`
 - Audit in the same transaction: every allowed or denied attempt after identity is established appends to the hash chained `audit_log` via `services/audit.py`; never audit outside the business transaction.
 - Async discipline: no blocking calls on the event loop; Argon2 and AES-GCM on large files go through `anyio.to_thread`. Ruff `ASYNC*` rules enforce this.
 - Portability: migrations and queries use portable types only (`JSON` not `JSONB`); SQLite tests must match Postgres behavior.
-- Secrets: `MASTER_KEY` is a base64 32 byte `SecretStr` from env; never in repo, DB, logs, or audit details. Store only hashes of tokens (sessions, MFA challenges).
+- Secrets: `MASTER_KEY` is a base64 32 byte `SecretStr` from env; never in repo, DB, logs, or audit details. Store only hashes of tokens (sessions, MFA challenges, step up grants).
 - Uploads: validate size first (25 MB cap, chunked), then MIME allowlist, encrypt AES-GCM, store content addressed under `UPLOAD_DIR`.
 - Sessions are opaque tokens stored as SHA-256 hashes with sliding expiry, revocation, and per request user re-reads so disable and privilege changes apply immediately.
 

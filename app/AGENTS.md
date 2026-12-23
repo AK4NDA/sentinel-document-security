@@ -19,6 +19,7 @@ Layered monolith. Routers in `api/` are thin: they parse requests, call one serv
 | `services/documents.py` | Document loop: upload, read, version, delete, folder filing with policy + audit |
 | `services/folders.py` | Personal classified folders: CRUD, clearance gated contents, audited (spec 0014) |
 | `services/mfa.py` | TOTP enrollment, pending challenge tokens, verify exchange |
+| `services/step_up.py` | Step up grants for sensitive downloads: challenge issue/confirm, `X-Step-Up-Grant` validation, revocation (spec 0017) |
 | `services/sessions.py` | Opaque token issue, SHA-256 storage, sliding expiry, revocation |
 | `services/search.py` | Full text search over sealed `search_text` extracts |
 | `services/text_extract.py` | Plaintext extraction for search indexing (pypdf, python-docx, openpyxl, python-pptx) |
@@ -35,8 +36,11 @@ Layered monolith. Routers in `api/` are thin: they parse requests, call one serv
 - Classification is an `IntEnum` rank 1 to 5 (`UNCLASSIFIED` to `TOP_SECRET`); read allowed when `user.clearance >= classification`, writes pinned to the writer's clearance (strict no write down).
 - Folders are owner private compartments: `folder.classification` gates only `GET /v1/folders/{id}/documents`, document access rules are unchanged, and `to_meta` scrubs `folder_id` for non owners.
 - `mfa_challenges` and sessions store only SHA-256 token hashes; TOTP secrets are AES-GCM sealed on the user row.
-- Account lockout (5 failures, 15 minutes) is shared across login, MFA verify, and enroll confirm via `services/lockout.py`.
+- Account lockout (5 failures, 15 minutes) is shared across login, MFA verify, enroll confirm, and step up confirm via `services/lockout.py`.
+- `mfa_challenges.purpose` scopes challenges to `login` or `step_up`; challenge cleanup and verify select only same purpose rows, and `step_up_grants` stores only SHA-256 grant hashes presented as the `X-Step-Up-Grant` header (spec 0017).
+- SECRET and TOP_SECRET content downloads require step up after readability checks and before blob load; the denial mints a challenge and audits `auth.step_up` plus the download denial in one transaction. User disable, password reset, and MFA reset delete the target's grants and pending step up challenges inside their audit transaction.
 - `document_versions.search_text` is an AES-GCM sealed plaintext extract capped at 2 MB, written on upload/edit/restore; `services/search.py` filters candidates by clearance in SQL, then decrypts and token matches in memory. Extraction is CPU bound and runs via `asyncio.to_thread`.
+- Step up confirm shares `users.totp_last_counter` with login verify, so a TOTP code cannot be reused across purposes inside its validity window; tests mint next step codes to stay fresh.
 
 ## Gotchas
 
@@ -61,5 +65,8 @@ Layered monolith. Routers in `api/` are thin: they parse requests, call one serv
 - [0012 maintenance and retention](../docs/specs/0012-maintenance-retention.md)
 - [0013 audit log export](../docs/specs/0013-audit-log-export.md)
 - [0014 document folders](../docs/specs/0014-document-folders.md)
+- [0015 vault storage in database](../docs/specs/0015-vault-storage-in-database/index.md)
+- [0016 vault browse and discovery](../docs/specs/0016-vault-browse-and-discovery/index.md)
+- [0017 step up auth for sensitive reads](../docs/specs/0017-step-up-auth-sensitive-reads/index.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

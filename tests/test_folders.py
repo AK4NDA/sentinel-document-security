@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pyotp
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
+from test_api import step_up
 
 from app.main import app
 from app.models import (
@@ -542,7 +543,10 @@ async def test_share_grantee_sees_doc_but_no_folder_identity(client, session_fac
     assert grant.status_code in (200, 201), grant.text
 
     # Grantee downloads above-clearance doc via share; folder stays hidden.
-    assert (await b.get(f"/v1/documents/{doc_id}/content")).status_code == 200
+    step_grant = await step_up(b, "shr2", doc_id)
+    assert (
+        await b.get(f"/v1/documents/{doc_id}/content", headers={"X-Step-Up-Grant": step_grant})
+    ).status_code == 200
     assert (await b.get("/v1/folders")).json()["folders"] == []
     mine = await b.get("/v1/shares/mine")
     assert mine.status_code == 200
