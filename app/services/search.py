@@ -9,11 +9,11 @@ import logging
 import re
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models import Document, DocumentVersion, User
+from app.models import Document, DocumentShare, DocumentVersion, User
 from app.schemas.documents import DocumentMeta
 from app.security import encryption
 from app.services import audit
@@ -65,7 +65,16 @@ async def search(
         select(Document)
         .join(DocumentVersion, DocumentVersion.id == Document.current_version_id)
         .options(selectinload(Document.current_version))
-        .where(DocumentVersion.classification <= actor.clearance)
+        .where(
+            or_(
+                DocumentVersion.classification <= actor.clearance,
+                exists().where(
+                    DocumentShare.document_id == Document.id,
+                    DocumentShare.user_id == actor.id,
+                    DocumentShare.revoked_at.is_(None),
+                ),
+            )
+        )
         .order_by(Document.updated_at.desc(), Document.id)
     )
     candidates = result.scalars().all()

@@ -373,7 +373,8 @@ async def test_revoke_never_shared_or_already_revoked_404(client, session_factor
     await owner_client.aclose()
 
 
-# AC-11: shares never leak into search or the owned document list
+# AC-11: shares never leak into the owned document list; spec 0016 widened
+# search so share admitted documents above clearance are findable.
 
 
 async def test_shared_doc_stays_out_of_search_and_own_list(client, session_factory):
@@ -390,7 +391,8 @@ async def test_shared_doc_stays_out_of_search_and_own_list(client, session_facto
 
     search = await grantee_client.get("/v1/documents/search", params={"q": "zebra"})
     assert search.status_code == 200
-    assert search.json()["total"] == 0
+    assert search.json()["total"] == 1
+    assert search.json()["documents"][0]["id"] == doc_id
 
     listing = await grantee_client.get("/v1/documents")
     assert listing.status_code == 200

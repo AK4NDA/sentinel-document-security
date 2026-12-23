@@ -14,6 +14,7 @@ from app.api import documents as documents_router
 from app.api import folders as folders_router
 from app.api import shares as shares_router
 from app.api import users as users_router
+from app.api import vault as vault_router
 from app.api.auth import limiter
 from app.api.health import router as health_router
 from app.core.config import get_settings
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
     app.include_router(documents_router.router)
     app.include_router(folders_router.router)
     app.include_router(shares_router.router)
+    app.include_router(vault_router.router)
     app.include_router(audit_router.router)
     app.include_router(alerts_router.router)
     return app

@@ -26,7 +26,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 13  | Maintenance & retention            | Hardening  | done        |
 | 14  | Audit log export                   | Hardening  | done        |
 | 15  | Vault storage in database          | Vault pivot | done |
-| 16  | Vault browse & discovery           | Vault pivot | planned    |
+| 16  | Vault browse & discovery           | Vault pivot | done |
 | 17  | Step up auth for sensitive reads   | Vault pivot | planned    |
 | 18  | Document folders                   | Vault pivot | done        |
 
@@ -297,12 +297,21 @@ Move encrypted document bytes out of the filesystem and into Postgres so documen
 - [x] Document it: `/document vault storage in database`
       Spec [0015](../specs/0015-vault-storage-in-database/index.md) · code in `app/services/blob_store.py`, `app/services/blob_migrate.py`, `app/models/document_blob.py`
 
-### 16. Vault browse & discovery · needs a decision
+### 16. Vault browse & discovery · done
 
 Let a user see every document their clearance and shares permit, not only their own uploads. Today `GET /v1/documents` lists only owned documents and shared documents surface through `/v1/shares/mine`; the vault needs a single browse surface (list plus the existing clearance filtered search) that unions owned, cleared, and shared documents without ever revealing a document above the caller's clearance.
 **Done when:** a user can list all documents visible to them across owners, results are filtered by clearance and active shares, documents above clearance never appear, and every browse and denied access attempt is audited.
 
-- [ ] Design it (spec): `/architect vault browse & discovery`
+- [x] Design it (spec): `/architect vault browse & discovery`
+- [x] Build it: `/develop vault browse & discovery`
+  - [x] Browse read model: `app/schemas/vault.py` and `app/services/vault.py` with the readable set query, filters, SQL pagination, and access derivation (AC-1 to AC-6)
+  - [x] API surface and audit: `app/api/vault.py` `GET /v1/vault` with role and MFA gates plus the `document.browse` audited attempt (AC-7)
+  - [x] Search parity: widen search candidates with the active share predicate so shared above clearance documents are findable (AC-8, AC-9)
+- [x] Verify it: `/check verify vault browse & discovery`
+- [x] Test it: `/test vault browse & discovery`
+- [x] Review it (fresh model): `/check review vault browse & discovery`
+- [x] Document it: `/document vault browse & discovery`
+      Spec [0016](../specs/0016-vault-browse-and-discovery/index.md) · code in `app/api/vault.py`, `app/services/vault.py`, `app/schemas/vault.py`, `app/services/search.py`
 
 ### 17. Step up auth for sensitive reads · needs a decision
 

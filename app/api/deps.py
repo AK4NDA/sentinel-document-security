@@ -68,6 +68,7 @@ GATE_ACTIONS: dict[tuple[str, str], str] = {
     ("GET", "/v1/folders/{folder_id}/documents"): "folder.documents",
     ("PATCH", "/v1/folders/{folder_id}"): "folder.update",
     ("DELETE", "/v1/folders/{folder_id}"): "folder.delete",
+    ("GET", "/v1/vault"): "document.browse",
     ("GET", "/v1/shares/mine"): "document.list_shared",
     ("POST", "/v1/users"): "user.create",
     ("GET", "/v1/users"): "user.list",
