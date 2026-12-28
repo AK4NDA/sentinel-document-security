@@ -29,7 +29,7 @@ It is a backend-only API — there is no frontend yet.
 ## Quick start (local dev, SQLite)
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/AK4NDA/sentinel-document-security.git
 cd project-beta
 
 # Generate a MASTER_KEY (base64-encoded 32 bytes)
