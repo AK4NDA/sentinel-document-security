@@ -694,3 +694,62 @@ async def test_alert_summary_uses_details_when_reason_absent(session_factory):
     assert len(alerts) == 1
     assert alerts[0].summary["details"] == {"attempts": 3}
     assert "reason" not in alerts[0].summary
+
+
+# Frontend spec 0006 AC-7: open count endpoint for the nav bell
+async def test_open_count_endpoint(client, session_factory):
+    await make_user(session_factory, "owner_oc", clearance=ClassificationLevel.SECRET)
+    await make_user(session_factory, "reader_oc", clearance=ClassificationLevel.UNCLASSIFIED)
+    await make_admin(session_factory, "admin_oc")
+    await make_auditor(session_factory, "aud_oc")
+    await make_user(session_factory, "user_oc")
+
+    owner = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    await auth_client(owner, "owner_oc")
+    uploaded = await upload_doc(owner, title="count doc")
+    doc_id = uploaded.json()["id"]
+    await owner.aclose()
+
+    await auth_client(client, "reader_oc")
+    for _ in range(3):
+        await client.get(f"/v1/documents/{doc_id}/content")
+    await client.aclose()
+
+    admin = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    await auth_client(admin, "admin_oc")
+
+    # three denied reads -> three open alerts
+    before = await audit_rows(session_factory)
+    response = await admin.get("/v1/alerts/open-count")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"open_count": 3}
+    # the count call writes no audit row
+    after = await audit_rows(session_factory)
+    assert len(after) == len(before)
+
+    # acknowledging one drops the count
+    listing = await admin.get("/v1/alerts")
+    alert_id = listing.json()["items"][0]["id"]
+    ack = await admin.post(f"/v1/alerts/{alert_id}/acknowledge")
+    assert ack.status_code == 200
+    recount = await admin.get("/v1/alerts/open-count")
+    assert recount.json() == {"open_count": 2}
+    await admin.aclose()
+
+    # auditor can read the count too
+    auditor = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    await auth_client(auditor, "aud_oc")
+    aud_response = await auditor.get("/v1/alerts/open-count")
+    assert aud_response.status_code == 200
+    assert aud_response.json() == {"open_count": 2}
+    await auditor.aclose()
+
+    # user role is denied, anonymous is unauthenticated
+    user_client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    await auth_client(user_client, "user_oc")
+    assert (await user_client.get("/v1/alerts/open-count")).status_code == 403
+    await user_client.aclose()
+
+    anon = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    assert (await anon.get("/v1/alerts/open-count")).status_code == 401
+    await anon.aclose()

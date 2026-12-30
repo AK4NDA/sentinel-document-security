@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import require_role
 from app.core.database import get_db
 from app.models import User, UserRole
-from app.schemas.alerts import AlertOut, AlertPage
+from app.schemas.alerts import AlertOut, AlertPage, OpenCountOut
 from app.services import alerts as alerts_service
 
 router = APIRouter(prefix="/v1/alerts", tags=["alerts"])
@@ -47,6 +47,14 @@ async def list_alerts(
         items=[AlertOut.model_validate(row) for row in rows],
         next_cursor=next_cursor,
     )
+
+
+@router.get("/open-count", response_model=OpenCountOut)
+async def open_alert_count(
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(require_role("alert.list", *ALERT_ROLES)),
+):
+    return OpenCountOut(open_count=await alerts_service.open_count(db))
 
 
 @router.post("/{alert_id}/acknowledge", response_model=AlertOut)

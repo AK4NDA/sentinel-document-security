@@ -273,3 +273,14 @@ async def acknowledge(db: AsyncSession, actor: User, alert_id: uuid.UUID) -> Ale
         raise HTTPException(status.HTTP_409_CONFLICT, "alert already acknowledged")
     assert alert is not None
     return alert
+
+
+async def open_count(db: AsyncSession) -> int:
+    """Count of open alerts for the nav bell badge.
+
+    Deliberately unaudited: the frontend polls this every 60 s per session,
+    and an audit.append per poll would flood the hash chained log
+    (frontend spec 0006).
+    """
+    stmt = select(func.count()).select_from(Alert).where(Alert.state == "open")
+    return (await db.execute(stmt)).scalar_one()

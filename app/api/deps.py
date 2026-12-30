@@ -84,6 +84,7 @@ GATE_ACTIONS: dict[tuple[str, str], str] = {
     ("GET", "/v1/audit/export"): "audit.export",
     ("POST", "/v1/audit/verify"): "audit.verify",
     ("GET", "/v1/alerts"): "alert.list",
+    ("GET", "/v1/alerts/open-count"): "alert.list",
     ("POST", "/v1/alerts/{alert_id}/acknowledge"): "alert.acknowledge",
 }
 

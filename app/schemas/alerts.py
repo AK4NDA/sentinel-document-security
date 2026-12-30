@@ -23,3 +23,7 @@ class AlertOut(BaseModel):
 class AlertPage(BaseModel):
     items: list[AlertOut]
     next_cursor: int | None
+
+
+class OpenCountOut(BaseModel):
+    open_count: int
